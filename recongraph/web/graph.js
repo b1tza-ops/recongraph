@@ -1049,6 +1049,47 @@ $("fitBtn").onclick = () => cy.fit(undefined, 40);
 $("deleteBtn").onclick = removeSelected;
 $("linkBtn").onclick = linkSelected;
 $("undoBtn").onclick = undo;
+$("externalBtn").onclick = () => {
+  if (!bridge) return;
+  $("externalStatus").textContent = "";
+  $("externalDialog").showModal();
+  bridge.externalInventory((raw) => {
+    $("externalInventory").textContent = Object.entries(JSON.parse(raw))
+      .map(([name, available]) => name + ": " + (available ? "installed" : "not found")).join("\n");
+  });
+};
+$("externalCloseBtn").onclick = () => $("externalDialog").close();
+$("externalImportBtn").onclick = () => {
+  if (!bridge) return;
+  const target = $("externalTarget").value.trim();
+  if (!target) { $("externalStatus").textContent = "Enter an authorised origin."; return; }
+  $("externalImportBtn").disabled = true;
+  bridge.externalImport(target, (raw) => {
+    $("externalImportBtn").disabled = false;
+    const result = JSON.parse(raw);
+    if (result.cancelled) return;
+    if (result.error) { $("externalStatus").textContent = result.error; return; }
+    snapshot();
+    try {
+      cy.batch(() => {
+        const root = addEntity(result.root).node;
+        for (const child of result.children) {
+          const node = addEntity(child.entity, root.position()).node;
+          if (node.id() !== root.id()) addEdge(root.id(), node.id(), child.label);
+        }
+      });
+      layout();
+      updateCounts();
+      const msg = result.summary.accepted + " observations imported; " + result.summary.skipped + " skipped.";
+      $("externalStatus").textContent = msg;
+      log(msg, "ok");
+    } catch (e) {
+      undo();
+      $("externalStatus").textContent = "Import failed: " + e.message;
+    }
+  });
+};
+
 const FILE_ACTIONS = {
   open: () => bridge.openGraph(),
   save: () => { bridge.saveGraph(graphJson()); },
