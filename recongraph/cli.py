@@ -226,6 +226,13 @@ def cmd_external_inventory(args):
     print(json.dumps(installed_tools(), indent=2))
 
 
+def cmd_external_history(args):
+    from . import import_history
+    if args.clear:
+        import_history.clear()
+    print(json.dumps(import_history.recent(args.limit), indent=2))
+
+
 def cmd_external_import(args):
     from .external_tools import apply_import, import_ffuf
     try:
@@ -236,6 +243,12 @@ def cmd_external_import(args):
         sys.exit(f"recongraph-cli: external import failed: {ex}")
     print(json.dumps(result.props["external_import"]))
     write_outputs(graph, args)
+    from . import import_history
+    import sqlite3
+    try:
+        import_history.record(result.props["external_import"])
+    except (OSError, sqlite3.Error):
+        print("Warning: unable to record local import history", file=sys.stderr)
 
 
 def main(argv=None):
@@ -295,6 +308,10 @@ def main(argv=None):
     ext = sp.add_subparsers(dest="external_command", required=True)
     inventory = ext.add_parser("inventory", help="list available external binaries without running them")
     inventory.set_defaults(func=cmd_external_inventory)
+    history = ext.add_parser("history", help="show local report import history")
+    history.add_argument("--limit", type=int, default=50)
+    history.add_argument("--clear", action="store_true", help="delete local import history")
+    history.set_defaults(func=cmd_external_history)
     imp = ext.add_parser("import-ffuf", help="import an existing FFUF JSON report")
     imp.add_argument("input", help="existing report file")
     imp.add_argument("--target", required=True, help="explicit scoped HTTP(S) origin")
