@@ -221,6 +221,23 @@ def cmd_run(args):
         indent=2, default=str))
 
 
+def cmd_external_inventory(args):
+    from .external_tools import installed_tools
+    print(json.dumps(installed_tools(), indent=2))
+
+
+def cmd_external_import(args):
+    from .external_tools import apply_import, import_ffuf
+    try:
+        result = import_ffuf(args.input, args.target)
+        graph = Graph.load(args.graph) if args.graph else Graph()
+        apply_import(graph, args.target, result)
+    except (ValueError, TypeError, KeyError) as ex:
+        sys.exit(f"recongraph-cli: external import failed: {ex}")
+    print(json.dumps(result.props["external_import"]))
+    write_outputs(graph, args)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="recongraph-cli", description="ReconGraph headless OSINT scanner")
     p.add_argument("--version", action="version", version=f"ReconGraph {__version__}")
@@ -273,6 +290,19 @@ def main(argv=None):
     sp.add_argument("target")
     sp.add_argument("-t", "--type", choices=ENTITY_TYPES)
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("external", help="inspect installed tools or import existing reports offline")
+    ext = sp.add_subparsers(dest="external_command", required=True)
+    inventory = ext.add_parser("inventory", help="list available external binaries without running them")
+    inventory.set_defaults(func=cmd_external_inventory)
+    imp = ext.add_parser("import-ffuf", help="import an existing FFUF JSON report")
+    imp.add_argument("input", help="existing report file")
+    imp.add_argument("--target", required=True, help="explicit scoped HTTP(S) origin")
+    imp.add_argument("--graph", help="existing graph to merge into")
+    imp.add_argument("-o", "--output", required=True, help="save graph JSON")
+    imp.add_argument("--report", help="save HTML report")
+    imp.add_argument("--csv", help="save CSV of entities")
+    imp.set_defaults(func=cmd_external_import)
 
     from . import plugins
     plugins.load_plugins()
