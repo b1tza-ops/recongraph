@@ -78,6 +78,22 @@ class Bridge(QObject):
             return json.dumps({"error": "Local import history unavailable"})
 
     @Slot(str, result=str)
+    def securityDashboard(self, payload: str) -> str:
+        import sqlite3
+        from . import assessment, import_history
+
+        try:
+            summary = assessment.summarize(json.loads(payload))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return json.dumps({"error": "Unable to read the current graph"})
+        data = {"assessment": summary, "brief": assessment.analysis_brief(summary)}
+        try:
+            data["history"] = import_history.overview()
+        except (OSError, sqlite3.Error):
+            data["history_error"] = "Local import history unavailable"
+        return json.dumps(data)
+
+    @Slot(str, result=str)
     def recordExternalImport(self, payload: str) -> str:
         import sqlite3
         from . import import_history

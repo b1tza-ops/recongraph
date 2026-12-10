@@ -34,6 +34,7 @@
     <option value="report">Export HTML report…</option><option value="csv">Export CSV…</option>
     <option value="png">Export PNG…</option></select>
   <button id="externalBtn" title="External tools and offline reports">External tools</button>
+  <button id="dashboardBtn" title="Review defensive findings and import history">Dashboard</button>
   <button id="settingsBtn" title="API keys">⚙</button>
   <button id="palBtn" title="Command palette (Ctrl+K)">⌘K</button>
   <button id="legendBtn" title="Icon legend">?</button>
@@ -130,6 +131,46 @@
   <progress id="externalProgress" aria-label="Report import progress" hidden></progress>
   <h4>Recent imports</h4>
   <pre id="externalHistory"></pre>
+</dialog>
+<dialog id="dashboardDialog" class="workstation-dialog" aria-labelledby="dashboardHeading">
+  <h3 id="dashboardHeading">Security dashboard</h3>
+  <p id="dashboardStatus" role="status"></p>
+  <div id="dashboardContent" hidden>
+    <div class="dashboard-metrics">
+      <div><strong id="dashboardEntities"></strong><span>Graph entities</span></div>
+      <div><strong id="dashboardCategories"></strong><span>Finding categories</span></div>
+      <div><strong id="dashboardObservations"></strong><span>Unverified observations</span></div>
+    </div>
+    <h4>Defensive triage</h4>
+    <p id="dashboardNoFindings" class="muted" hidden>No findings matched the dashboard’s checks.</p>
+    <table id="dashboardFindings">
+      <thead><tr><th scope="col">Category</th><th scope="col">Entities</th><th scope="col">Remediation</th></tr></thead>
+      <tbody id="dashboardFindingRows"></tbody>
+    </table>
+    <details>
+      <summary>AI analysis brief</summary>
+      <p id="dashboardBriefHelp" class="muted">Review the aggregate brief before sharing it with an assistant.</p>
+      <textarea id="dashboardBrief" rows="7" readonly aria-label="AI analysis brief" aria-describedby="dashboardBriefHelp"></textarea>
+      <button id="dashboardSelectBrief">Select brief</button>
+    </details>
+    <details>
+      <summary>Local assessment history</summary>
+      <p id="dashboardHistoryStatus" class="muted" role="status"></p>
+      <div id="dashboardHistoryTables" hidden>
+        <table>
+          <caption>Totals by tool</caption>
+          <thead><tr><th scope="col">Tool</th><th scope="col">Imports</th><th scope="col">Accepted</th><th scope="col">Skipped</th><th scope="col">Duplicates</th></tr></thead>
+          <tbody id="dashboardImportTotals"></tbody>
+        </table>
+        <table>
+          <caption>Recent imports (UTC)</caption>
+          <thead><tr><th scope="col">Time</th><th scope="col">Tool</th><th scope="col">Accepted</th><th scope="col">Skipped</th><th scope="col">Duplicates</th></tr></thead>
+          <tbody id="dashboardImportRows"></tbody>
+        </table>
+      </div>
+    </details>
+  </div>
+  <div class="workstation-actions"><button id="dashboardCloseBtn">Close</button></div>
 </dialog>
 <script src="icons.js"></script>
 <script src="graph.js"></script>

@@ -1,44 +1,59 @@
-# External tool integration foundation
+# External tools and defensive assessments
 
-This first increment detects installed tools without launching them and imports existing FFUF JSON reports into ReconGraph's graph model. It does not execute scans or modify existing transforms. The desktop toolbar includes an External tools dialog.
+ReconGraph inventories external binaries on PATH and imports saved reports through a shared adapter registry. The desktop application and CLI can import reports on machines where the original tool is absent. The registry provides offline report capabilities and does not launch external binaries.
 
-The importer requires explicit matching scope, accepts only same-origin HTTP(S) observations, skips credential-bearing URLs and query strings, caps report size and result count, and marks observations unverified. An HTTP status is not proof of a vulnerability.
+| Tool | Supported format |
+| --- | --- |
+| FFUF | JSON with a top-level `results` array containing `url` and `status` |
+| Gobuster | Directory-mode text with a path and HTTP status, optionally followed by a size |
+| Nmap, WhatWeb, testssl.sh, Trivy, Gitleaks | PATH inventory |
 
-Python API: recongraph.external_tools.installed_tools(), import_ffuf(path, target), and apply_import(graph, target, result).
+## Import a report
 
-Use only reports from systems you own or are authorised to assess. Review imported data before sharing graph files. Future work includes additional report formats and testing on supported platforms.
-
-
-## Command line
-
-```sh
-recongraph-cli external inventory
-recongraph-cli external import-ffuf existing-report.json --target https://example.test -o graph.json
-```
-
-Configure an explicit authorised scope before importing. The resulting graph opens in the desktop application using its existing Open command. Optional `--graph` merges into an existing investigation; `--report` and `--csv` export the combined graph. No external tools are executed by these commands.
-
-## Desktop workflow
-
-1. Open **External tools** in the toolbar.
-2. Review local tool availability.
-3. Enter the authorised HTTP(S) origin and choose an existing FFUF JSON report.
-4. Review the accepted/skipped counts. Imported observations merge into the current graph and can be undone or exported normally.
-
-The dialog does not launch external binaries. The same scope and report validation rules as the CLI apply.
-
-## Local import history
-
-Completed CLI imports record aggregate counts and timestamps in a local SQLite database under the ReconGraph data directory. The latest 1000 entries are retained; URLs, report paths and report contents are not stored in this database. Desktop imports are also recorded after successful graph integration. The External tools dialog shows the latest 20 entries.
-
-Use `recongraph-cli external history --limit 20` to view recent entries and `recongraph-cli external history --clear` to clear them. Clearing history does not delete saved investigations.
-
-## Gobuster directory report import
-
-Select Gobuster directory text in the desktop dialog, or use the CLI:
+1. In **Settings**, add the authorised domain, IP address, or CIDR to scope. For the CLI, use the same settings or set the `RECONGRAPH_SCOPE` environment variable.
+2. In **External tools**, enter the HTTP(S) origin, select the report format, and choose a saved report. The desktop displays import progress and accepts cancellation before the parsed observations are added to the graph.
+3. Review the counts of accepted, skipped, and duplicate records. The imported URLs are marked as unverified observations. Use the graph’s **Undo** action to revert the graph changes from an import.
 
 ```sh
-recongraph-cli external import-gobuster existing-report.txt --target https://example.test -o graph.json
+recongraph-cli external inventory --details
+RECONGRAPH_SCOPE=example.test recongraph-cli external import-ffuf report.json --target https://example.test -o investigation.json --progress
+RECONGRAPH_SCOPE=example.test recongraph-cli external import-gobuster report.txt --target https://example.test -o investigation.json
 ```
 
-The adapter recognises directory-mode text records containing a path and HTTP status, optionally followed by a size. Other formats and redirect annotations are skipped. The shared validation and history workflow applies to both adapters. This is offline import only.
+Use `--graph saved.json` to import into a saved investigation, `--report review.html` for a combined HTML report, or `--csv entities.csv` to export entities. Use Ctrl+C during CLI parsing to cancel before graph output. The app checks scheme, host, and effective port against the target origin, and also checks each URL against configured scope. It skips credential-bearing URLs, query strings, fragments, malformed entries, and Gobuster redirect annotations. Reports are capped at 10 MiB and 10,000 records. HTTP response status alone cannot establish a vulnerability.
+
+## Replay a local lab report
+
+```sh
+recongraph-cli external replay-lab ffuf -o ffuf-lab.json
+recongraph-cli external replay-lab gobuster -o gobuster-lab.json
+```
+
+These commands pass bundled synthetic reports through the same adapters and validation against a fixed `workstation.test` scope. They work offline and generate a standalone graph that can be opened in the desktop app. Replay entries are excluded from import history.
+
+## Dashboard and history
+
+Open **Dashboard** to see defensive finding categories and affected-entity counts for the current graph, including entities inside collapsed groups. The dashboard counts unverified import observations separately and suggests remediation for finding categories supported by graph evidence. The same entity can contribute to several categories.
+
+**Local assessment history** shows recent completed imports and counts by tool over the retained records. The SQLite database is stored in the ReconGraph data directory (`$XDG_DATA_HOME/recongraph` or `~/.local/share/recongraph` on Linux). It keeps up to 1,000 completed imports with time, tool, accepted count, skipped count, and duplicate count. It excludes target URLs, report paths, and report contents. Clearing the history does not delete graph files.
+
+```sh
+recongraph-cli external history --limit 20
+recongraph-cli external history --clear
+recongraph-cli assessment investigation.json
+```
+
+## AI-assisted remediation
+
+Expand **AI analysis brief** in the dashboard to review and copy the brief. It includes category names and aggregate counts. It excludes graph identifiers, URLs, report text, notes, and credentials. The CLI can print the same brief or submit it to Ollama over a fixed loopback address.
+
+```sh
+recongraph-cli assessment investigation.json --brief
+recongraph-cli assessment investigation.json --local-model llama3.2
+```
+
+For the second command, start [Ollama](https://docs.ollama.com/api/generate) and choose a model already installed locally. To keep inference local as well as the API connection, choose a local model and configure that Ollama instance for local-only operation. ReconGraph displays generated advice as text for analyst review.
+
+## Adding an adapter
+
+In `recongraph/external_tools.py`, define a `ReportFormat` with a label, a desktop file filter, a parser, and a small synthetic replay fixture. Register it on a `Tool` in the catalog. The parser returns observation rows or skipped-record markers. Shared import code handles scope, origin, limits, progress, deduplication, and graph provenance. Registry entries supply the CLI choices, inventory view, and desktop report picker. Add tests for malformed inputs, cross-origin rows, result limits, and fixture replay.

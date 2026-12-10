@@ -1173,6 +1173,50 @@ function fillTable(body, values) {
   }
 }
 
+function renderDashboard(data) {
+  $("dashboardStatus").textContent = data.error || "";
+  $("dashboardContent").hidden = Boolean(data.error);
+  if (data.error) return;
+  const a = data.assessment;
+  $("dashboardEntities").textContent = a.entities;
+  $("dashboardCategories").textContent = a.categories.length;
+  $("dashboardObservations").textContent = a.unverified_observations;
+  $("dashboardNoFindings").hidden = a.categories.length > 0;
+  $("dashboardFindings").hidden = !a.categories.length;
+  fillTable($("dashboardFindingRows"), a.categories.map(row => [row.title, row.affected_entities, row.remediation]));
+  $("dashboardBrief").value = data.brief;
+  const history = data.history;
+  $("dashboardHistoryStatus").textContent = data.history_error || (history?.recent.length ? "" : "No recorded imports.");
+  $("dashboardHistoryTables").hidden = !history?.recent.length;
+  if (history) {
+    fillTable($("dashboardImportTotals"), history.by_tool.map(row => [
+      row.source, row.imports, row.accepted, row.skipped, row.duplicates
+    ]));
+    fillTable($("dashboardImportRows"), history.recent.map(row => {
+      const date = new Date(row.imported_at);
+      const timestamp = Number.isNaN(date.getTime()) ? row.imported_at : date.toISOString().slice(0, 19).replace("T", " ");
+      return [timestamp, row.source, row.accepted, row.skipped, row.duplicates];
+    }));
+  }
+}
+
+let dashboardRequest = 0;
+$("dashboardBtn").onclick = () => {
+  if (!bridge) return;
+  const request = ++dashboardRequest;
+  $("dashboardStatus").textContent = "Reading current graph…";
+  $("dashboardContent").hidden = true;
+  $("dashboardDialog").showModal();
+  bridge.securityDashboard(graphJson(), (raw) => {
+    if (request === dashboardRequest) renderDashboard(JSON.parse(raw));
+  });
+};
+$("dashboardCloseBtn").onclick = () => $("dashboardDialog").close();
+$("dashboardSelectBrief").onclick = () => {
+  $("dashboardBrief").focus();
+  $("dashboardBrief").select();
+};
+
 const FILE_ACTIONS = {
   open: () => bridge.openGraph(),
   save: () => { bridge.saveGraph(graphJson()); },
@@ -1201,7 +1245,7 @@ $("filter").addEventListener("input", (e) => {
   hits.addClass("hit");
 });
 document.addEventListener("keydown", (e) => {
-  if ($("externalDialog").open) return;
+  if ($("externalDialog").open || $("dashboardDialog").open) return;
   if (!$("modal").hidden) { if (e.key === "Escape") $("modal").hidden = true; return; }
   if (!$("palette").hidden) return;
   if (e.key === "k" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPalette(); return; }

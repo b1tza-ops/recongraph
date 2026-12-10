@@ -427,11 +427,22 @@ def s_external_cancel():
 
 
 @step(700)
-def s_external_cancel_check():
+def s_dashboard_open():
     js_check("cancelled import returns to idle",
              "$('externalStatus').textContent === 'Import cancelled.' && $('externalProgress').hidden")
     check("cancelled import does not record history", len(import_history.recent()) == 1)
-    js("$('externalCloseBtn').click(); null")
+    js("$('externalCloseBtn').click(); $('dashboardBtn').click(); null")
+
+
+@step(500)
+def s_dashboard_check():
+    js_check("dashboard shows unverified count, remediation, and separate import history",
+             "$('dashboardObservations').textContent === '1' && $('dashboardFindingRows').rows.length > 0 && "
+             "$('dashboardImportRows').rows.length === 1 && $('dashboardFindingRows').textContent.includes('remove DNS')")
+    js_check("AI brief excludes graph identifiers and notes",
+             "$('dashboardBrief').value.includes('affected_entities_by_category') && "
+             "!$('dashboardBrief').value.includes('acme.test') && !$('dashboardBrief').value.includes('dashboard-lab')")
+    js("$('dashboardCloseBtn').click(); null")
 
 
 @step(500)

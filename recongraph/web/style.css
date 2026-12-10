@@ -130,3 +130,21 @@ main { grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; }
 .workstation-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .workstation-dialog progress { width: 100%; }
 #externalHistory { max-height: 160px; overflow: auto; white-space: pre-wrap; }
+
+.dashboard-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.dashboard-metrics > div { padding: 10px; border: 1px solid var(--line); border-radius: 6px; }
+.dashboard-metrics strong { display: block; font-size: 21px; }
+.dashboard-metrics span { color: var(--muted); }
+#dashboardContent details { margin: 16px 0; }
+#dashboardContent caption { text-align: left; font-weight: 600; padding: 7px 0; }
+#dashboardBrief {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 8px;
+  resize: vertical;
+}

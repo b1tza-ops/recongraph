@@ -233,6 +233,33 @@ def cmd_external_history(args):
     print(json.dumps(import_history.recent(args.limit), indent=2))
 
 
+def cmd_assessment(args):
+    from . import assessment, import_history
+    import sqlite3
+
+    try:
+        graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
+        summary = assessment.summarize(graph)
+    except (ValueError, TypeError, KeyError, AttributeError) as ex:
+        sys.exit(f"recongraph-cli: unable to assess graph: {ex}")
+    if args.local_model is not None:
+        from .local_analysis import analyze
+
+        try:
+            print(analyze(summary, args.local_model))
+        except ValueError as ex:
+            sys.exit(f"recongraph-cli: {ex}")
+    elif args.brief:
+        print(assessment.analysis_brief(summary))
+    else:
+        payload = {"assessment": summary}
+        try:
+            payload["history"] = import_history.overview()
+        except (OSError, sqlite3.Error):
+            payload["history_error"] = "Local import history unavailable"
+        print(json.dumps(payload, indent=2))
+
+
 def cmd_external_lab(args):
     from .external_tools import LAB_TARGET, apply_import, replay_lab
 
@@ -318,6 +345,13 @@ def main(argv=None):
     sp.add_argument("target")
     sp.add_argument("-t", "--type", choices=ENTITY_TYPES)
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("assessment", help="summarise defensive findings from a saved graph")
+    sp.add_argument("graph", help="saved ReconGraph JSON")
+    analysis = sp.add_mutually_exclusive_group()
+    analysis.add_argument("--brief", action="store_true", help="print an aggregate-only AI brief for manual review")
+    analysis.add_argument("--local-model", metavar="MODEL", help="request defensive advice from a local Ollama model")
+    sp.set_defaults(func=cmd_assessment)
 
     sp = sub.add_parser("external", help="inspect installed tools or import existing reports offline")
     ext = sp.add_subparsers(dest="external_command", required=True)

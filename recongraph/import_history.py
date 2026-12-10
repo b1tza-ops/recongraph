@@ -62,6 +62,19 @@ def _recent(db, limit):
         "SELECT * FROM imports ORDER BY id DESC LIMIT ?", (limit,))]
 
 
+def overview(limit=20, path=None):
+    """Summarise the retained history and return recent records from the same snapshot."""
+    limit = max(1, min(RETENTION, int(limit)))
+    with closing(_connect(path or HISTORY_PATH)) as db, db:
+        db.execute("BEGIN")
+        by_tool = [dict(row) for row in db.execute("""
+            SELECT source, COUNT(*) AS imports, SUM(accepted) AS accepted, SUM(skipped) AS skipped,
+                   SUM(duplicates) AS duplicates
+            FROM imports GROUP BY source ORDER BY source
+        """)]
+        return {"by_tool": by_tool, "recent": _recent(db, limit)}
+
+
 def clear(path=None):
     with closing(_connect(path or HISTORY_PATH)) as db, db:
         db.execute("DELETE FROM imports")
