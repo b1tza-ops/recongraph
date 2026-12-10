@@ -56,3 +56,24 @@ def test_cli_inventory(monkeypatch, capsys):
     monkeypatch.setattr(ext.shutil, "which", lambda name: None)
     main(["external", "inventory"])
     assert json.loads(capsys.readouterr().out)["ffuf"] is False
+
+
+def test_duplicates_and_import_timestamp(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps({"results": [
+        {"url": "https://example.test/docs", "status": 200},
+        {"url": "https://example.test/docs", "status": 200},
+        {"url": "https://example.test/", "status": 200},
+    ]}))
+    result = ext.import_ffuf(source, "https://example.test")
+    summary = result.props["external_import"]
+    assert summary["accepted"] == 1
+    assert summary["duplicates"] == 2
+    assert summary["imported_at"].endswith("+00:00")
+
+
+def test_invalid_port_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    with pytest.raises(ValueError):
+        ext.import_ffuf(tmp_path / "report.json", "https://example.test:0")
