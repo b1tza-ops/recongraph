@@ -1,6 +1,7 @@
-"""Local history of offline report imports, without target URLs or report contents."""
+"""Local history for completed report imports and saved assessment snapshots."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -20,6 +21,10 @@ def _connect(path):
         db.execute("""CREATE TABLE IF NOT EXISTS imports (
             id INTEGER PRIMARY KEY, imported_at TEXT NOT NULL, source TEXT NOT NULL,
             accepted INTEGER NOT NULL, skipped INTEGER NOT NULL, duplicates INTEGER NOT NULL
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS assessments (
+            id INTEGER PRIMARY KEY, saved_at TEXT NOT NULL, entities INTEGER NOT NULL,
+            unverified_observations INTEGER NOT NULL, findings TEXT NOT NULL
         )""")
         db.commit()
         return db
@@ -51,6 +56,29 @@ def record(summary, path=None):
                    (RETENTION,))
 
 
+def record_assessment(summary, path=None):
+    """Save aggregate counters from an assessment. Discard all graph and free-text fields."""
+    from .assessment import CATEGORIES
+
+    entities = summary["entities"]
+    unverified = summary["unverified_observations"]
+    if type(entities) is not int or type(unverified) is not int or not 0 <= unverified <= entities:
+        raise ValueError("Invalid assessment counts")
+    valid_ids = {category.id for category in CATEGORIES}
+    findings = {}
+    for category in summary["categories"]:
+        category_id = category["id"]
+        count = category["affected_entities"]
+        if category_id not in valid_ids or type(count) is not int or not 0 < count <= entities:
+            raise ValueError("Invalid finding category or count")
+        findings[category_id] = count
+    with closing(_connect(path or HISTORY_PATH)) as db, db:
+        db.execute("INSERT INTO assessments (saved_at, entities, unverified_observations, findings) VALUES (?, ?, ?, ?)",
+                   (datetime.now(timezone.utc).isoformat(), entities, unverified, json.dumps(findings)))
+        db.execute("DELETE FROM assessments WHERE id NOT IN (SELECT id FROM assessments ORDER BY id DESC LIMIT ?)",
+                   (RETENTION,))
+
+
 def recent(limit=50, path=None):
     limit = max(1, min(RETENTION, int(limit)))
     with closing(_connect(path or HISTORY_PATH)) as db:
@@ -72,7 +100,11 @@ def overview(limit=20, path=None):
                    SUM(duplicates) AS duplicates
             FROM imports GROUP BY source ORDER BY source
         """)]
-        return {"by_tool": by_tool, "recent": _recent(db, limit)}
+        assessments = [dict(row) for row in db.execute(
+            "SELECT * FROM assessments ORDER BY id DESC LIMIT ?", (limit,))]
+        for snapshot in assessments:
+            snapshot["findings"] = json.loads(snapshot["findings"])
+        return {"by_tool": by_tool, "recent": _recent(db, limit), "assessments": assessments}
 
 
 def clear(path=None):

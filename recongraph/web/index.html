@@ -153,9 +153,14 @@
       <textarea id="dashboardBrief" rows="7" readonly aria-label="AI analysis brief" aria-describedby="dashboardBriefHelp"></textarea>
       <button id="dashboardSelectBrief">Select brief</button>
     </details>
-    <details>
+    <details id="dashboardHistoryDetails">
       <summary>Local assessment history</summary>
       <p id="dashboardHistoryStatus" class="muted" role="status"></p>
+      <table id="dashboardSnapshots" hidden>
+        <caption>Saved assessments (UTC)</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">Entities</th><th scope="col">Unverified</th><th scope="col">Finding counts</th></tr></thead>
+        <tbody id="dashboardSnapshotRows"></tbody>
+      </table>
       <div id="dashboardHistoryTables" hidden>
         <table>
           <caption>Totals by tool</caption>
@@ -170,7 +175,10 @@
       </div>
     </details>
   </div>
-  <div class="workstation-actions"><button id="dashboardCloseBtn">Close</button></div>
+  <div class="workstation-actions">
+    <button id="dashboardSaveBtn" class="primary" disabled>Save assessment snapshot</button>
+    <button id="dashboardCloseBtn">Close</button>
+  </div>
 </dialog>
 <script src="icons.js"></script>
 <script src="graph.js"></script>

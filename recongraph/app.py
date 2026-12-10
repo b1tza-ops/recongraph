@@ -50,6 +50,7 @@ class Bridge(QObject):
         self.pool = ThreadPoolExecutor(max_workers=8)
         self._external_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-import")
         self._external_cancel: Event | None = None
+        self._assessment_summary: dict | None = None
         self._externalFinished.connect(self._finishExternalImport)
         self._finished.connect(self._relay)
         self._monitorResult.connect(self._onMonitorResult)
@@ -82,16 +83,36 @@ class Bridge(QObject):
         import sqlite3
         from . import assessment, import_history
 
+        self._assessment_summary = None
         try:
             summary = assessment.summarize(json.loads(payload))
         except (ValueError, TypeError, KeyError, AttributeError):
             return json.dumps({"error": "Unable to read the current graph"})
-        data = {"assessment": summary, "brief": assessment.analysis_brief(summary)}
+        self._assessment_summary = summary
+        data = {"assessment": summary, "brief": assessment.analysis_brief(summary),
+                "category_titles": {category.id: category.title for category in assessment.CATEGORIES}}
         try:
             data["history"] = import_history.overview()
         except (OSError, sqlite3.Error):
-            data["history_error"] = "Local import history unavailable"
+            data["history_error"] = "Local assessment history unavailable"
         return json.dumps(data)
+
+    @Slot(result=str)
+    def saveAssessmentSnapshot(self) -> str:
+        import sqlite3
+        from . import import_history
+
+        if self._assessment_summary is None:
+            return json.dumps({"error": "Open the dashboard to prepare an assessment snapshot"})
+        try:
+            import_history.record_assessment(self._assessment_summary)
+        except (OSError, sqlite3.Error):
+            return json.dumps({"error": "Unable to save assessment snapshot"})
+        self._assessment_summary = None
+        try:
+            return json.dumps({"history": import_history.overview()})
+        except (OSError, sqlite3.Error):
+            return json.dumps({"history_error": "Local assessment history unavailable"})
 
     @Slot(str, result=str)
     def recordExternalImport(self, payload: str) -> str:

@@ -253,10 +253,16 @@ def cmd_assessment(args):
         print(assessment.analysis_brief(summary))
     else:
         payload = {"assessment": summary}
+        if args.save:
+            try:
+                import_history.record_assessment(summary)
+            except (OSError, sqlite3.Error):
+                sys.exit("recongraph-cli: unable to save assessment snapshot")
+            payload["saved"] = True
         try:
             payload["history"] = import_history.overview()
         except (OSError, sqlite3.Error):
-            payload["history_error"] = "Local import history unavailable"
+            payload["history_error"] = "Local assessment history unavailable"
         print(json.dumps(payload, indent=2))
 
 
@@ -349,6 +355,7 @@ def main(argv=None):
     sp = sub.add_parser("assessment", help="summarise defensive findings from a saved graph")
     sp.add_argument("graph", help="saved ReconGraph JSON")
     analysis = sp.add_mutually_exclusive_group()
+    analysis.add_argument("--save", action="store_true", help="save this assessment's counts in local history")
     analysis.add_argument("--brief", action="store_true", help="print an aggregate-only AI brief for manual review")
     analysis.add_argument("--local-model", metavar="MODEL", help="request defensive advice from a local Ollama model")
     sp.set_defaults(func=cmd_assessment)

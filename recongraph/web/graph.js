@@ -1173,6 +1173,7 @@ function fillTable(body, values) {
   }
 }
 
+let dashboardCategoryTitles = {};
 function renderDashboard(data) {
   $("dashboardStatus").textContent = data.error || "";
   $("dashboardContent").hidden = Boolean(data.error);
@@ -1185,19 +1186,34 @@ function renderDashboard(data) {
   $("dashboardFindings").hidden = !a.categories.length;
   fillTable($("dashboardFindingRows"), a.categories.map(row => [row.title, row.affected_entities, row.remediation]));
   $("dashboardBrief").value = data.brief;
-  const history = data.history;
-  $("dashboardHistoryStatus").textContent = data.history_error || (history?.recent.length ? "" : "No recorded imports.");
-  $("dashboardHistoryTables").hidden = !history?.recent.length;
-  if (history) {
-    fillTable($("dashboardImportTotals"), history.by_tool.map(row => [
-      row.source, row.imports, row.accepted, row.skipped, row.duplicates
-    ]));
-    fillTable($("dashboardImportRows"), history.recent.map(row => {
-      const date = new Date(row.imported_at);
-      const timestamp = Number.isNaN(date.getTime()) ? row.imported_at : date.toISOString().slice(0, 19).replace("T", " ");
-      return [timestamp, row.source, row.accepted, row.skipped, row.duplicates];
-    }));
-  }
+  dashboardCategoryTitles = data.category_titles;
+  renderDashboardHistory(data);
+  $("dashboardSaveBtn").disabled = false;
+}
+
+function formatUtc(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+function renderDashboardHistory({ history, history_error }) {
+  const hasImports = Boolean(history?.recent.length);
+  const hasAssessments = Boolean(history?.assessments.length);
+  $("dashboardHistoryStatus").textContent = history_error || (hasImports || hasAssessments ? "" : "No saved activity.");
+  $("dashboardHistoryTables").hidden = !hasImports;
+  $("dashboardSnapshots").hidden = !hasAssessments;
+  if (!history) return;
+  fillTable($("dashboardImportTotals"), history.by_tool.map(row => [
+    row.source, row.imports, row.accepted, row.skipped, row.duplicates
+  ]));
+  fillTable($("dashboardImportRows"), history.recent.map(row => [
+    formatUtc(row.imported_at), row.source, row.accepted, row.skipped, row.duplicates
+  ]));
+  fillTable($("dashboardSnapshotRows"), history.assessments.map(row => {
+    const findings = Object.entries(row.findings);
+    const counts = findings.map(([id, count]) => `${dashboardCategoryTitles[id] || id} (${count})`).join(", ");
+    return [formatUtc(row.saved_at), row.entities, row.unverified_observations, counts || "—"];
+  }));
 }
 
 let dashboardRequest = 0;
@@ -1206,9 +1222,25 @@ $("dashboardBtn").onclick = () => {
   const request = ++dashboardRequest;
   $("dashboardStatus").textContent = "Reading current graph…";
   $("dashboardContent").hidden = true;
+  $("dashboardSaveBtn").disabled = true;
   $("dashboardDialog").showModal();
   bridge.securityDashboard(graphJson(), (raw) => {
     if (request === dashboardRequest) renderDashboard(JSON.parse(raw));
+  });
+};
+$("dashboardSaveBtn").onclick = () => {
+  const request = dashboardRequest;
+  $("dashboardSaveBtn").disabled = true;
+  bridge.saveAssessmentSnapshot((raw) => {
+    if (request !== dashboardRequest) return;
+    const data = JSON.parse(raw);
+    $("dashboardStatus").textContent = data.error || "Assessment snapshot saved.";
+    if (data.error) {
+      $("dashboardSaveBtn").disabled = false;
+      return;
+    }
+    renderDashboardHistory(data);
+    $("dashboardHistoryDetails").open = true;
   });
 };
 $("dashboardCloseBtn").onclick = () => $("dashboardDialog").close();

@@ -40,8 +40,14 @@ def test_assessment_cli_reports_history_and_brief(tmp_path, monkeypatch, capsys)
     assert not path.exists()
     main(["assessment", str(graph)])
     out = json.loads(capsys.readouterr().out)
-    assert out["history"] == {"by_tool": [], "recent": []}
+    assert out["history"] == {"by_tool": [], "recent": [], "assessments": []}
     assert out["assessment"]["categories"] == []
+    main(["assessment", str(graph), "--save"])
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["saved"] is True
+    assert len(saved["history"]["assessments"]) == 1
+    assert saved["history"]["assessments"][0]["entities"] == 0
+    assert saved["history"]["assessments"][0]["findings"] == {}
 
 
 @pytest.fixture

@@ -35,12 +35,13 @@ These commands pass bundled synthetic reports through the same adapters and vali
 
 Open **Dashboard** to see defensive finding categories and affected-entity counts for the current graph, including entities inside collapsed groups. The dashboard counts unverified import observations separately and suggests remediation for finding categories supported by graph evidence. The same entity can contribute to several categories.
 
-**Local assessment history** shows recent completed imports and counts by tool over the retained records. The SQLite database is stored in the ReconGraph data directory (`$XDG_DATA_HOME/recongraph` or `~/.local/share/recongraph` on Linux). It keeps up to 1,000 completed imports with time, tool, accepted count, skipped count, and duplicate count. It excludes target URLs, report paths, and report contents. Clearing the history does not delete graph files.
+Choose **Save assessment snapshot** to retain the displayed entity and finding counts. **Local assessment history** shows saved snapshots alongside completed imports and totals by tool. The SQLite database is stored in the ReconGraph data directory (`$XDG_DATA_HOME/recongraph` or `~/.local/share/recongraph` on Linux). It keeps up to 1,000 snapshots and 1,000 completed imports. Snapshot records contain the save time and counts. Import records contain the import time, tool, accepted count, skipped count, and duplicate count. Both exclude target URLs, paths, notes, and report contents. Clearing the import log leaves saved assessments and graph files available.
 
 ```sh
 recongraph-cli external history --limit 20
 recongraph-cli external history --clear
 recongraph-cli assessment investigation.json
+recongraph-cli assessment investigation.json --save
 ```
 
 ## AI-assisted remediation

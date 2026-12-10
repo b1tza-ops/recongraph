@@ -52,3 +52,30 @@ def test_record_rejects_invalid_metadata(tmp_path):
         with pytest.raises(ValueError):
             history.record({**summary, **change}, path)
     assert history.recent(path=path) == []
+
+
+def test_assessment_snapshots_have_separate_retention_and_exclude_graph_data(tmp_path, monkeypatch):
+    import pytest
+
+    path = tmp_path / "history.sqlite3"
+    monkeypatch.setattr(history, "RETENTION", 2)
+    history.record({"imported_at": "2026-01-01T00:00:00+00:00", "source": "ffuf", "accepted": 1, "skipped": 0}, path)
+
+    for count in (2, 3, 4):
+        history.record_assessment({
+            "entities": count,
+            "unverified_observations": 1,
+            "categories": [{"id": "leaked_secret", "affected_entities": 1, "title": "private note"}],
+            "url": "https://private.test",
+        }, path)
+    all_history = history.overview(path=path)
+    assert [snapshot["entities"] for snapshot in all_history["assessments"]] == [4, 3]
+    assert all(snapshot["findings"] == {"leaked_secret": 1} for snapshot in all_history["assessments"])
+    assert len(all_history["recent"]) == 1
+    assert b"private" not in path.read_bytes()
+    history.clear(path)
+    assert history.overview(path=path)["assessments"] == all_history["assessments"]
+    with pytest.raises(ValueError, match="Invalid finding"):
+        history.record_assessment({"entities": 1, "unverified_observations": 0,
+                                   "categories": [{"id": "unknown", "affected_entities": 1}]}, path)
+    assert history.recent(path=path) == []

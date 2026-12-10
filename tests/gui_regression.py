@@ -442,6 +442,17 @@ def s_dashboard_check():
     js_check("AI brief excludes graph identifiers and notes",
              "$('dashboardBrief').value.includes('affected_entities_by_category') && "
              "!$('dashboardBrief').value.includes('acme.test') && !$('dashboardBrief').value.includes('dashboard-lab')")
+    js("$('dashboardSaveBtn').click(); null")
+
+
+@step(700)
+def s_dashboard_saved():
+    js_check("dashboard saves a snapshot and displays historical finding counts",
+             "$('dashboardSnapshotRows').rows.length === 1 && $('dashboardHistoryDetails').open && "
+             "$('dashboardSnapshotRows').textContent.includes('Mail authentication issues') && "
+             "$('dashboardStatus').textContent === 'Assessment snapshot saved.'")
+    check("assessment snapshot persisted separately from report import", len(import_history.overview()["assessments"]) == 1
+          and len(import_history.recent()) == 1)
     js("$('dashboardCloseBtn').click(); null")
 
 
