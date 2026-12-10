@@ -77,6 +77,20 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
 - Keys: `Del` delete · `L` layout · `F` fit · `Ctrl+A` select all · `Ctrl+Z` undo · `Ctrl+S` save · `Ctrl+O` open ·
   `Ctrl+K` palette · `Ctrl+.` stop · `Esc` clear highlights.
 
+## Leaked secrets on GitHub 🔑
+
+**GitHub: leaked secrets** (on a Domain) searches public code for the domain together with credential keywords:
+password, API keys, tokens, `.env` files, database connection strings and private keys. Each matching file becomes
+a *CodeFile* node linked to its *Repository*. Files whose snippet contains a real-looking secret (AWS/GitHub/Slack/Stripe
+keys, connection strings with passwords, `DB_PASSWORD=...` and so on) are flagged with a severity.
+
+- It needs a GitHub token: create one at github.com → Settings → Developer settings → Personal access tokens (no
+  scopes needed) and paste it into ⚙ Settings.
+- Secrets are **masked** before they're stored (`Tr0u••••••yz`), so your graph, saves and reports never contain a
+  usable credential. Open the file on GitHub to see the full match.
+- Placeholders (`changeme`, `${API_KEY}`) and references (`settings.DB_PASSWORD`, `getenv(...)`) are ignored.
+- GitHub allows about 10 code searches a minute, so one domain takes roughly 45 seconds.
+
 ## Active transforms ⚡ and scope
 
 Transforms marked **⚡** send traffic straight to the target: port scan, exposed-file check, zone transfer.

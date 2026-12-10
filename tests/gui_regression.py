@@ -51,6 +51,16 @@ fake("Check subdomain takeover", "Domain",
      lambda e: mk(takeover_risk="dangling CNAME")(e) if e.value.startswith("s3.") else mk()(e))
 fake("To reverse DNS (PTR)", "IP", mk(delay=9999))  # hangs -> watchdog / stop / exit tests
 
+
+def fake_github(e):
+    from recongraph.transforms import github as gh
+    return gh.github_leaks(e, search=lambda q: {"items": [{
+        "repository": {"full_name": "bob/app"}, "path": ".env", "html_url": "https://github.com/bob/app/blob/main/.env",
+        "text_matches": [{"fragment": "DB_PASSWORD=Sup3rS3cret99"}]}]})
+
+
+fake("GitHub: leaked secrets", "Domain", fake_github)
+
 CHECKS = []
 
 
@@ -183,6 +193,20 @@ def s_panel():
                                       and "No DMARC" in report.build(json.loads(g))))
     js("for (let i = 0; i < 2500; i++) log('x' + i); flushLog(); null")
     js_check("log is capped", "$('log').childElementCount <= 1500")
+
+
+@step(300)
+def s_github():
+    js("runTransform(cy.getElementById('Domain:acme.test'), 'GitHub: leaked secrets'); null")
+
+
+@step(1500)
+def s_github_check():
+    js_check("GitHub leak: file node flagged, linked to its repo, secret masked",
+             "(() => { const f = cy.getElementById('CodeFile:bob/app/.env'); const r = cy.getElementById('Repository:bob/app');"
+             " return f.nonempty() && r.nonempty() && f.data('flag') && f.edgesTo(r).length === 1 &&"
+             " cy.getElementById('Domain:acme.test').edgesTo(r).length === 0 &&"
+             " !JSON.stringify(f.data('props')).includes('Sup3rS3cret'); })()")
 
 
 @step(500)

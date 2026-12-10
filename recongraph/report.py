@@ -3,9 +3,9 @@ from collections import defaultdict
 from datetime import datetime
 from html import escape
 
-ORDER = ["Domain", "IP", "URL", "Email", "Certificate", "Port", "Technology", "ASN",
+ORDER = ["Domain", "IP", "URL", "Email", "CodeFile", "Repository", "Certificate", "Port", "Technology", "ASN",
          "Netblock", "Organization", "Registrar", "Location"]
-HIGHLIGHT_KEYS = ("exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
+HIGHLIGHT_KEYS = ("leak", "url", "exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
                   "takeover_risk", "email_grade", "email_issues", "dmarc_policy", "cname_chain", "vulns", "missing_security_headers", "tls_error", "tls_expires", "vt_malicious",
                   "spf", "dmarc", "registration", "expiration", "title", "notes", "product", "role")
 
@@ -42,6 +42,8 @@ def build(graph: dict, png_data_url: str = "") -> str:
             findings.append((n, "Risky services exposed on ports " + ", ".join(map(str, p["risky_ports"]))))
         if p.get("phishing_risk"):
             findings.append((n, f"Lookalike domain: {p['phishing_risk']}"))
+        if p.get("leak"):
+            findings.append((n, f"Leaked secret [{p.get('severity')}]: {p['leak']} — {p.get('url', '')}"))
         if p.get("axfr_vulnerable"):
             findings.append((n, "Zone transfer (AXFR) allowed — all DNS records leak"))
         if p.get("takeover_risk"):

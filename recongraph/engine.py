@@ -18,7 +18,7 @@ def is_flagged(p: dict) -> bool:
     return bool(p.get("vulns") or p.get("tls_error") or (p.get("vt_malicious") or 0) > 0
                 or p.get("takeover_risk") or p.get("email_grade") == "poor" or p.get("axfr_vulnerable")
                 or p.get("exposed_files") or p.get("exposure") or p.get("phishing_risk")
-                or p.get("risky_ports"))
+                or p.get("risky_ports") or p.get("leak"))
 
 
 def flag_reasons(p: dict) -> list[str]:
@@ -35,6 +35,8 @@ def flag_reasons(p: dict) -> list[str]:
         out.append("risky ports open: " + ", ".join(map(str, p["risky_ports"])))
     if p.get("phishing_risk"):
         out.append(p["phishing_risk"])
+    if p.get("leak"):
+        out.append(f"[{p.get('severity', '?')}] {p['leak']} — {p.get('url', '')}")
     if p.get("vulns"):
         out.append("CVEs: " + ", ".join(p["vulns"][:8]) + ("…" if len(p["vulns"]) > 8 else ""))
     if p.get("tls_error"):
@@ -117,7 +119,7 @@ class Engine:
                 data = hit[0]
             else:
                 res = run_transform(name, Entity(n["type"], n["value"], n["props"]))
-                data = {"props": res.props, "children": [
+                data = {"props": res.props, "links": res.links, "children": [
                     {"entity": c.to_dict(), "label": lbl} for c, lbl in res.children]}
                 cache.put(n["type"], n["value"], name, data)
         except Exception as ex:
@@ -131,9 +133,13 @@ class Engine:
             ent = c["entity"]
             existed = ent["id"] in self.g.nodes
             cid = self.g.add(ent["type"], ent["value"], ent.get("props"))
-            self.g.link(nid, cid, c["label"])
+            if c["label"] is not None:
+                self.g.link(nid, cid, c["label"])
             if not existed:
                 new.append(cid)
+        for src, tgt, label in data.get("links", []):
+            if src in self.g.nodes and tgt in self.g.nodes:
+                self.g.link(src, tgt, label)
         self.on_event("ok", f"{name} on {n['value']}: {len(data.get('children', []))} result(s)")
         return new
 

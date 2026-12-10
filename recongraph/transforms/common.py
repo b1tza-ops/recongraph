@@ -28,8 +28,9 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 # max parallel requests per host, and minimum seconds between requests (free-tier limits)
 HOST_PARALLEL = {"crt.sh": 1, "api.certspotter.com": 1, "ipwho.is": 2, "api.hackertarget.com": 1,
                  "urlscan.io": 2, "web.archive.org": 2, "www.virustotal.com": 1, "api.shodan.io": 1,
-                 "api.securitytrails.com": 1, "otx.alienvault.com": 3, "stat.ripe.net": 4, "rdap.org": 4}
-HOST_INTERVAL = {"www.virustotal.com": 15.5, "api.shodan.io": 1.1, "api.hackertarget.com": 2.0,
+                 "api.securitytrails.com": 1, "api.github.com": 1, "otx.alienvault.com": 3, "stat.ripe.net": 4, "rdap.org": 4}
+HOST_INTERVAL = {"api.github.com": 6.5,  # code search: 10 requests/minute
+                 "www.virustotal.com": 15.5, "api.shodan.io": 1.1, "api.hackertarget.com": 2.0,
                  "urlscan.io": 1.0, "api.securitytrails.com": 0.5, "ipwho.is": 0.25}
 DEFAULT_PARALLEL = 4  # also applies to the target's own web server
 MAX_RETRY_AFTER = 60

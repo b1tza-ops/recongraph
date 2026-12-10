@@ -407,3 +407,43 @@ def test_normalisation_merges_duplicates():
     assert Entity("ASN", "as13335").value == "AS13335"
     assert Entity("Domain", "bücher.de").value == "xn--bcher-kva.de"
     assert [guess_type(x) for x in ["[2001:db8::1]", "10.0.0.0/8", "https://a.com/x"]] == ["IP", "Netblock", "URL"]
+
+
+# ---------- v0.8: GitHub leaks ----------
+def test_secret_detection_and_masking():
+    from recongraph.transforms.github import find_secrets
+    text = ('DB_URL=postgres://admin:Sup3rS3cret!@db.acme.com/prod\nAWS_KEY=AKIAIOSFODNN7EXAMPLE\n'
+            'password = "hunter2hunter2"\npassword: changeme\napi_key: ${API_KEY}')
+    found, masked = find_secrets(text)
+    types = {f["type"] for f in found}
+    assert {"Connection string with password", "AWS access key", "Password assignment"} <= types
+    assert "Sup3rS3cret" not in masked and "AKIAIOSFODNN7EXAMPLE" not in masked and "hunter2hunter2" not in masked
+    assert not any("changeme" in f["masked"] or "API_KEY" in f["masked"] for f in found)  # placeholders ignored
+    assert all("raw" not in f for f in found)
+
+
+def test_github_leaks_transform(monkeypatch):
+    from recongraph.transforms import github as gh
+    calls = []
+
+    def fake_search(q):
+        calls.append(q)
+        if "password" not in q:
+            return {"items": []}
+        return {"items": [{"repository": {"full_name": "bob/acme-app"}, "path": "config/.env",
+                           "html_url": "https://github.com/bob/acme-app/blob/main/config/.env",
+                           "text_matches": [{"fragment": "MAIL_HOST=mail.acme.com\nMAIL_PASSWORD=Tr0ub4dor&3xyz"}]},
+                          {"repository": {"full_name": "alice/docs"}, "path": "README.md",
+                           "html_url": "https://github.com/alice/docs/blob/main/README.md",
+                           "text_matches": [{"fragment": "see acme.com for the password policy"}]}]}
+    r = gh.github_leaks(Entity("Domain", "acme.com"), search=fake_search)
+    files = {e.value: e.props for e, lbl in r.children if e.type == "CodeFile"}
+    assert len(calls) == len(gh.QUERIES) and all('"acme.com"' in q for q in calls)
+    leak = files["bob/acme-app/config/.env"]
+    assert leak["severity"] in ("high", "medium") and "Tr0ub4dor" not in str(leak)
+    assert "leak" not in files["alice/docs/README.md"]
+    assert ("CodeFile:bob/acme-app/config/.env", "Repository:bob/acme-app", "in repo") in r.links
+    assert [lbl for e, lbl in r.children if e.type == "Repository"] == [None, None]  # no edge from the domain
+    assert r.props["github_possible_leaks"] == 1
+    from recongraph.engine import is_flagged
+    assert is_flagged(leak)

@@ -128,7 +128,7 @@ class Bridge(QObject):
                 base.update(data, cachedAt=ts)
             else:
                 res = run_transform(name, ent)
-                data = {"props": res.props, "children": [
+                data = {"props": res.props, "links": res.links, "children": [
                     {"entity": c.to_dict(), "label": label} for c, label in res.children]}
                 cache.put(ent.type, ent.value, name, data)
                 base.update(data)

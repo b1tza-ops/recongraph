@@ -12,6 +12,8 @@ const STYLE = {
   Registrar:    { color: "#eab308", shape: "barrel" },
   Location:     { color: "#f97316", shape: "star" },
   Certificate:  { color: "#22c55e", shape: "round-heptagon" },
+  Repository:   { color: "#e2e8f0", shape: "round-rectangle" },
+  CodeFile:     { color: "#94a3b8", shape: "round-tag" },
 };
 const MAX_PARALLEL = 6;
 const $ = (id) => document.getElementById(id);
@@ -80,7 +82,7 @@ function isFlagged(p) {
   return !!((p.vulns && p.vulns.length) || p.tls_error || p.vt_malicious > 0 ||
             p.takeover_risk || p.email_grade === "poor" || p.axfr_vulnerable ||
             (p.exposed_files && p.exposed_files.length) || p.exposure || p.phishing_risk ||
-            (p.risky_ports && p.risky_ports.length));
+            (p.risky_ports && p.risky_ports.length) || p.leak);
 }
 function setProps(node, props) {
   node.data("props", props);
@@ -287,7 +289,10 @@ function onDone(payload) {
     r.children.forEach(({ entity, label }) => {
       const { node, isNew } = addEntity(entity, src.position());
       if (isNew) fresh.push(node);
-      if (node.id() !== src.id()) addEdge(src.id(), node.id(), label);
+      if (label !== null && node.id() !== src.id()) addEdge(src.id(), node.id(), label);
+    });
+    (r.links || []).forEach(([a, b, label]) => {
+      if (cy.getElementById(a).nonempty() && cy.getElementById(b).nonempty()) addEdge(a, b, label);
     });
   });
   fanOut(src, fresh);

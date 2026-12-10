@@ -9,7 +9,7 @@ from typing import Callable
 
 ENTITY_TYPES = [
     "Domain", "IP", "URL", "Email", "ASN", "Netblock", "Organization",
-    "Port", "Technology", "Registrar", "Location", "Certificate",
+    "Port", "Technology", "Registrar", "Location", "Certificate", "Repository", "CodeFile",
 ]
 
 
@@ -113,14 +113,25 @@ class Entity:
 class TransformResult:
     children: list[tuple[Entity, str]] = field(default_factory=list)  # (entity, edge label)
     props: dict = field(default_factory=dict)  # properties to merge into the input node
+    links: list[tuple[str, str, str]] = field(default_factory=list)  # extra edges between results (src id, tgt id, label)
 
-    def add(self, etype: str, value: str, label: str, **props) -> None:
+    def link(self, src: Entity | str, tgt: Entity | str, label: str) -> None:
+        s = src.id if isinstance(src, Entity) else src
+        t = tgt.id if isinstance(tgt, Entity) else tgt
+        if (s, t, label) not in self.links:
+            self.links.append((s, t, label))
+
+    def add(self, etype: str, value: str, label: str | None, **props) -> Entity | None:
+        """Adds a result node. label=None: no edge from the input node (link it with .link instead)."""
         value = (value or "").strip()
         if not value:
-            return
+            return None
         ent = Entity(etype, value, props)
-        if all(e.id != ent.id for e, _ in self.children):
-            self.children.append((ent, label))
+        for e, _ in self.children:
+            if e.id == ent.id:
+                return e
+        self.children.append((ent, label))
+        return ent
 
 
 @dataclass

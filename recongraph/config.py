@@ -7,6 +7,7 @@ from pathlib import Path
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "recongraph" / "config.json"
 KEYS = {"shodan": "Shodan API key", "virustotal": "VirusTotal API key",
         "securitytrails": "SecurityTrails API key",
+        "github": "GitHub token (for leaked-secrets search; no scopes needed)",
         "otx": "AlienVault OTX API key (optional — raises rate limits)",
         "urlscan": "URLScan.io API key (optional — raises rate limits)"}
 
