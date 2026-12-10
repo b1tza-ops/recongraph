@@ -18,7 +18,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger { background: #7f1d1d; border-color: var(--err); color: #fff; }
 button[hidden] { display: none; }
 #counts { margin-left: auto; color: var(--muted); white-space: nowrap; }
-main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; position: relative; }
 #cy { min-height: 0; }
 #panel { background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow: auto; }
 .muted { color: var(--muted); }
@@ -93,3 +93,14 @@ main { grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; }
 #monModal input:not([type=checkbox]), #monModal textarea, #monModal select { width: 100%; }
 #monMachines { display: flex; flex-direction: column; gap: 4px; }
 #monMachines label { margin: 0; color: var(--text); }
+
+/* icon legend */
+#legend { position: absolute; left: 10px; top: 10px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; z-index: 6; box-shadow: 0 8px 24px #0008; max-height: 80vh; overflow: auto; }
+#legend[hidden] { display: none; }
+#legend b { display: block; margin-bottom: 6px; font-size: 12px; }
+.legrow { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 12px; }
+.legicon { width: 20px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center;
+  justify-content: center; flex: none; }
+.legicon img { width: 13px; height: 13px; }
+#cy { position: relative; }

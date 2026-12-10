@@ -12,7 +12,7 @@ const STYLE = {
   Registrar:    { color: "#eab308", shape: "barrel" },
   Location:     { color: "#f97316", shape: "star" },
   Certificate:  { color: "#22c55e", shape: "round-heptagon" },
-  Repository:   { color: "#e2e8f0", shape: "round-rectangle" },
+  Repository:   { color: "#78716c", shape: "round-rectangle" },
   CodeFile:     { color: "#94a3b8", shape: "round-tag" },
 };
 const MAX_PARALLEL = 6;
@@ -37,6 +37,10 @@ const cy = cytoscape({
         "text-valign": "bottom", "text-margin-y": 5, "text-wrap": "ellipsis", "text-max-width": 160,
         "width": 30, "height": 30, "border-width": 2, "border-color": "#0f1218",
         "min-zoomed-font-size": 7 } },
+    { selector: "node[icon]", style: {    // entity icon drawn inside the coloured node
+        "background-image": "data(icon)", "background-width": "60%", "background-height": "60%",
+        "background-position-x": "50%", "background-position-y": "50%", "background-clip": "none",
+        "background-image-containment": "over" } },
     { selector: "node[?group]", style: {  // collapsed group of same-type leaves
         "background-color": "#1e293b", "shape": "round-rectangle", "border-color": "#64748b",
         "border-width": 2, "border-style": "double", "width": 64, "height": 38,
@@ -44,6 +48,7 @@ const cy = cytoscape({
     { selector: "node[?group][flagged > 0]", style: { "border-color": "#ef4444" } },
     { selector: "node[shot]", style: {    // URL node with a screenshot: show it as a larger thumbnail
         "background-image": "data(shot)", "background-fit": "cover", "background-image-opacity": 1,
+        "background-width": "100%", "background-height": "100%",   // undo the icon's 60% sizing
         "shape": "round-rectangle", "width": 90, "height": 60 } },
     { selector: "node[?flag]", style: { "border-color": "#ef4444", "border-width": 4 } },
     { selector: "node[?hasNotes]", style: { "underlay-color": "#facc15", "underlay-opacity": 0.25, "underlay-padding": 6 } },
@@ -129,7 +134,8 @@ function addEntity(ent, near) {
   const centre = () => { const ext = cy.extent(); return { x: (ext.x1 + ext.x2) / 2, y: (ext.y1 + ext.y2) / 2 }; };
   const pos = near ? { x: near.x, y: near.y } : freeSpotNear(centre());
   node = cy.add({ group: "nodes", position: pos,
-    data: { id, type: ent.type, value: ent.value, label: ent.value, props: {} } });
+    data: { id, type: ent.type, value: ent.value, label: ent.value, props: {},
+            icon: ICONS[ent.type] || null } });
   setProps(node, ent.props || {});
   return { node, isNew: true };
 }
@@ -531,7 +537,10 @@ function loadGraphText(s) {
   snapshot();
   cy.elements().remove();
   cy.add(g.elements);
-  cy.nodes().removeClass("busy").forEach((n) => setProps(n, n.data("props") || {}));
+  cy.nodes().removeClass("busy").forEach((n) => {
+    setProps(n, n.data("props") || {});
+    if (!n.data("group") && !n.data("icon")) n.data("icon", ICONS[n.data("type")] || null);
+  });
   const unplaced = (g.elements.nodes || []).some((n) => !n.position);
   if (unplaced) {  // graphs made headless (CLI / monitor) have no positions
     runLayout({ ...organicOpts(true), animate: false });
@@ -933,8 +942,12 @@ function linkSelected() {
   addEdge(sel[0].id(), sel[1].id(), label || "related to", true);
   updateCounts();
 }
-const graphJson = () => JSON.stringify({ app: "ReconGraph", version: 2,
-  elements: cy.json().elements, zoom: cy.zoom(), pan: cy.pan() });
+function graphJson() {
+  const els = cy.json().elements;
+  // icons are re-derived from type on load, so don't bloat saves with their data-URLs
+  (els.nodes || []).forEach((n) => { if (n.data) delete n.data.icon; });
+  return JSON.stringify({ app: "ReconGraph", version: 2, elements: els, zoom: cy.zoom(), pan: cy.pan() });
+}
 
 $("addBtn").onclick = addFromInput;
 $("newValue").addEventListener("keydown", (e) => { if (e.key === "Enter") addFromInput(); });
@@ -1056,4 +1069,23 @@ if (typeof QWebChannel === "undefined") {
   });
 }
 $("palBtn").onclick = () => openPalette();
+// icon legend
+function buildLegend() {
+  const box = $("legend");
+  box.innerHTML = "<b>Entity types</b>";
+  Object.entries(STYLE).forEach(([type, s]) => {
+    const row = document.createElement("div");
+    row.className = "legrow";
+    const dot = ICONS[type]
+      ? `<span class="legicon" style="background:${s.color}"><img src="${ICONS[type]}"></span>`
+      : `<span class="legicon" style="background:${s.color}"></span>`;
+    row.innerHTML = `${dot}<span>${type}</span>`;
+    box.appendChild(row);
+  });
+}
+$("legendBtn").onclick = () => {
+  const lg = $("legend");
+  if (lg.hidden) buildLegend();
+  lg.hidden = !lg.hidden;
+};
 $("stopBtn").onclick = stopAll;

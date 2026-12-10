@@ -72,6 +72,7 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
 - **■ Stop** (appears while work is running, or `Ctrl+.`) cancels queued jobs and stops running machines at their
   next step. The counter shows progress as *done/total*. A job stuck for 3 minutes is released automatically.
 - **Autosave** every 20 s and on close (`~/.local/share/recongraph/autosave.json`). On start you're offered your last session back.
+- **Icons**: every entity type has its own icon (globe = domain, server = IP, envelope = email…). Press **?** in the toolbar for the legend.
 - **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, possible takeover, poor email security).
   **Yellow glow** = has your notes.
 - **Notes** box in the panel. **Link** joins two selected nodes manually (dashed edge).

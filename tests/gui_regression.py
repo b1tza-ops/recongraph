@@ -293,6 +293,21 @@ def s_monitor_deleted():
     js_check("monitor deleted", "!/test monitor/.test($('monBody').innerText)")
 
 
+@step(300)
+def s_icons():
+    js_check("every entity node has its type icon", "cy.nodes().filter(n => !n.data('group') && "
+             "!(n.data('icon') || '').startsWith('data:image/svg+xml')).length === 0")
+    js_check("saved graphs don't carry icon data", "!graphJson().includes('data:image/svg+xml')")
+    js("$('legendBtn').click(); null")
+
+
+@step(300)
+def s_legend():
+    js_check("legend lists every entity type", "!$('legend').hidden && "
+             "$('legend').querySelectorAll('.legrow').length === Object.keys(STYLE).length")
+    js("$('legendBtn').click(); null")
+
+
 @step(500)
 def s_close():
     w.close()  # should autosave via closeEvent, then quit
