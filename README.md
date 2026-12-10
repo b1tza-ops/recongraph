@@ -145,3 +145,7 @@ those definitions, and a test checks that every transform a machine names exists
 OTX and URLScan work without keys. Adding their (free) keys in ⚙ Settings raises their rate limits.
 
 Only investigate targets you own or are authorised to assess.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). Bundled Cytoscape.js and fCoSE libraries are MIT-licensed (see `recongraph/web/vendor/`).
