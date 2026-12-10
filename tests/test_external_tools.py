@@ -33,10 +33,12 @@ def test_inventory_does_not_execute(monkeypatch):
     assert not ext.installed_tools()["gobuster"]
 
 
-def test_cli_import_roundtrip(tmp_path, monkeypatch):
+def test_cli_import_roundtrip(tmp_path, monkeypatch, capsys):
     from recongraph.cli import main
     from recongraph.engine import Graph
+    from recongraph import import_history
 
+    monkeypatch.setattr(import_history, "HISTORY_PATH", tmp_path / "history.sqlite3")
     monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
     source = tmp_path / "input.json"
     output = tmp_path / "graph.json"
@@ -44,7 +46,8 @@ def test_cli_import_roundtrip(tmp_path, monkeypatch):
         {"url": "https://example.test/docs", "status": 200},
     ]}))
     main(["external", "import-ffuf", str(source), "--target",
-          "https://example.test", "-o", str(output)])
+          "https://example.test", "-o", str(output), "--progress"])
+    assert "Validating observations (1/1)" in capsys.readouterr().err
     graph = Graph.load(output)
     assert "URL:https://example.test/docs" in graph.nodes
     assert len(graph.edges) == 1
@@ -93,3 +96,82 @@ def test_gobuster_report(tmp_path, monkeypatch):
 def test_unknown_adapter(tmp_path):
     with pytest.raises(ValueError, match="Unsupported report format"):
         ext.import_report("unknown", tmp_path / "report", "https://example.test")
+
+
+@pytest.mark.parametrize("tool", ["ffuf", "gobuster"])
+def test_replay_lab_isolated_from_scope_and_history(tool, tmp_path, monkeypatch):
+    from recongraph import import_history
+    from recongraph.cli import main
+    from recongraph.engine import Graph
+
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "unrelated.test")
+    history = tmp_path / "history.sqlite3"
+    monkeypatch.setattr(import_history, "HISTORY_PATH", history)
+    output = tmp_path / "lab.json"
+    main(["external", "replay-lab", tool, "-o", str(output)])
+    graph = Graph.load(output)
+    assert set(graph.nodes) == {f"URL:{ext.LAB_TARGET}{path}" for path in ("", "/docs", "/admin")}
+    assert graph.nodes[f"URL:{ext.LAB_TARGET}/admin"]["props"]["verification"] == "unverified"
+    assert len(graph.edges) == 2
+    assert not history.exists()
+
+
+def test_inventory_report_support_is_independent_of_binary(monkeypatch):
+    monkeypatch.setattr(ext.shutil, "which", lambda name: "/bin/nmap" if name == "nmap" else None)
+    tools = {row["name"]: row for row in ext.tool_inventory()}
+    assert tools["ffuf"] == {"name": "ffuf", "installed": False, "report_format": "FFUF JSON"}
+    assert tools["nmap"] == {"name": "nmap", "installed": True, "report_format": None}
+
+
+def test_import_progress_and_cancellation(tmp_path, monkeypatch):
+    from concurrent.futures import CancelledError
+    from threading import Event
+
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    path = tmp_path / "report.txt"
+    path.write_text("".join(f"/{i} (Status: 200)\n" for i in range(300)), encoding="utf-8")
+    events = []
+    cancelled = Event()
+
+    def progress(stage, done, total):
+        events.append((stage, done, total))
+        if done == 128:
+            cancelled.set()
+
+    with pytest.raises(CancelledError):
+        ext.import_report("gobuster", path, "https://example.test", progress=progress, cancelled=cancelled.is_set)
+    assert events == [
+        ("Reading report", 0, 0), ("Parsing report", 0, 0),
+        ("Validating observations", 0, 300), ("Validating observations", 128, 300),
+    ]
+    result = ext.import_report("gobuster", path, "https://example.test",
+                               progress=lambda *args: events.append(args))
+    assert len(result.children) == 300
+    assert events[-1] == ("Validating observations", 300, 300)
+
+
+def test_report_limits_and_malformed_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    path = tmp_path / "report.txt"
+    path.write_text("//[bad/path (Status: 200)\n/docs? (Status: 200)\n/okay (Status: 200)\n")
+    result = ext.import_gobuster(path, "https://example.test")
+    assert result.props["external_import"]["skipped"] == 2
+    assert result.children[0][0].value == "https://example.test/okay"
+    monkeypatch.setattr(ext, "MAX_RESULTS", 2)
+    with pytest.raises(ValueError, match="result limit"):
+        ext.import_gobuster(path, "https://example.test")
+    monkeypatch.setattr(ext, "MAX_REPORT_BYTES", 10)
+    with pytest.raises(ValueError, match="size limit"):
+        ext.import_gobuster(path, "https://example.test")
+
+
+def test_rejects_nonregular_report_without_waiting(tmp_path, monkeypatch):
+    import os
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("named pipes are unavailable")
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    path = tmp_path / "report"
+    os.mkfifo(path)
+    with pytest.raises(ValueError, match="regular report file"):
+        ext.import_ffuf(path, "https://example.test")

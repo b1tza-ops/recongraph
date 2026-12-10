@@ -19,7 +19,7 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from recongraph import app as appmod  # noqa: E402
-from recongraph import report  # noqa: E402
+from recongraph import external_tools, import_history, report  # noqa: E402
 from recongraph.model import REGISTRY, TransformResult  # noqa: E402
 
 
@@ -381,6 +381,57 @@ def s_legend():
     js_check("legend lists every entity type", "!$('legend').hidden && "
              "$('legend').querySelectorAll('.legrow').length === Object.keys(STYLE).length")
     js("$('legendBtn').click(); null")
+
+
+@step(300)
+def s_external_open():
+    path = os.path.join(TMP, "external-report.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("/dashboard-lab (Status: 403) [Size: 40]\n")
+    appmod.QFileDialog.getOpenFileName = staticmethod(lambda *args: (path, ""))
+    js("$('externalBtn').click(); $('externalTarget').value = 'https://acme.test'; null")
+
+
+@step(400)
+def s_external_import():
+    js_check("tool registry populates report formats and inventory",
+             "$('externalSource').options.length === 2 && $('externalInventory').rows.length === 7")
+    js("$('externalSource').value = 'gobuster'; $('externalImportBtn').click(); null")
+
+
+@step(1200)
+def s_external_cancel_setup():
+    js_check("report import adds an unverified graph observation",
+             "cy.getElementById('URL:https://acme.test/dashboard-lab').data('props').verification === 'unverified'")
+    check("successful desktop import records history", len(import_history.recent()) == 1)
+
+    def wait_for_cancel(*args, progress, cancelled):
+        from concurrent.futures import CancelledError
+
+        progress("Validating observations", 128, 300)
+        deadline = time.monotonic() + 10
+        while not cancelled() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if cancelled():
+            raise CancelledError()
+        raise TimeoutError("GUI did not cancel the report import")
+
+    external_tools.import_report = wait_for_cancel
+    js("$('externalImportBtn').click(); null")
+
+
+@step(500)
+def s_external_cancel():
+    js_check("import shows row progress", "$('externalProgress').value === 128 && !$('externalCancelBtn').hidden")
+    js("$('externalCancelBtn').click(); null")
+
+
+@step(700)
+def s_external_cancel_check():
+    js_check("cancelled import returns to idle",
+             "$('externalStatus').textContent === 'Import cancelled.' && $('externalProgress').hidden")
+    check("cancelled import does not record history", len(import_history.recent()) == 1)
+    js("$('externalCloseBtn').click(); null")
 
 
 @step(500)

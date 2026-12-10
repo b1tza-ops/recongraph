@@ -1058,52 +1058,120 @@ function refreshExternalHistory() {
       : "No recorded imports.");
   });
 }
+let externalBusy = false, externalCancelled = false;
 $("externalBtn").onclick = () => {
   if (!bridge) return;
   $("externalStatus").textContent = "";
   $("externalDialog").showModal();
   refreshExternalHistory();
   bridge.externalInventory((raw) => {
-    $("externalInventory").textContent = Object.entries(JSON.parse(raw))
-      .map(([name, available]) => name + ": " + (available ? "installed" : "not found")).join("\n");
-  });
-};
-$("externalCloseBtn").onclick = () => $("externalDialog").close();
-$("externalImportBtn").onclick = () => {
-  if (!bridge) return;
-  const target = $("externalTarget").value.trim();
-  if (!target) { $("externalStatus").textContent = "Enter an authorised origin."; return; }
-  $("externalImportBtn").disabled = true;
-  bridge.externalImport(target, $("externalSource").value, (raw) => {
-    $("externalImportBtn").disabled = false;
-    const result = JSON.parse(raw);
-    if (result.cancelled) return;
-    if (result.error) { $("externalStatus").textContent = result.error; return; }
-    snapshot();
-    try {
-      cy.batch(() => {
-        const root = addEntity(result.root).node;
-        for (const child of result.children) {
-          const node = addEntity(child.entity, root.position()).node;
-          if (node.id() !== root.id()) addEdge(root.id(), node.id(), child.label);
-        }
-      });
-      layout();
-      updateCounts();
-      const msg = result.summary.accepted + " observations imported; " + result.summary.skipped + " skipped; " + result.summary.duplicates + " duplicates.";
-      $("externalStatus").textContent = msg;
-      log(msg, "ok");
-      bridge.recordExternalImport(JSON.stringify(result.summary), (raw) => {
-        const saved = JSON.parse(raw);
-        if (saved.error) log(saved.error, "warn");
-        refreshExternalHistory();
-      });
-    } catch (e) {
-      undo();
-      $("externalStatus").textContent = "Import failed: " + e.message;
+    const select = $("externalSource");
+    const previous = select.value;
+    const inventory = $("externalInventory");
+    select.replaceChildren();
+    const tools = JSON.parse(raw);
+    fillTable(inventory, tools.map(tool => [tool.name, tool.installed ? "Installed" : "Missing", tool.report_format || "—"]));
+    for (const tool of tools) {
+      if (tool.report_format) select.add(new Option(tool.report_format, tool.name));
     }
+    if ([...select.options].some(option => option.value === previous)) select.value = previous;
+    $("externalImportBtn").disabled = !select.value;
   });
 };
+
+function setExternalBusy(busy) {
+  externalBusy = busy;
+  $("externalImportBtn").disabled = busy;
+  $("externalTarget").disabled = busy;
+  $("externalSource").disabled = busy;
+  $("externalCloseBtn").disabled = busy;
+  $("externalCancelBtn").hidden = !busy;
+  $("externalCancelBtn").disabled = false;
+  $("externalProgress").hidden = !busy;
+}
+
+$("externalCloseBtn").onclick = () => $("externalDialog").close();
+$("externalDialog").addEventListener("cancel", (event) => {
+  if (externalBusy) event.preventDefault();
+});
+$("externalCancelBtn").onclick = () => {
+  externalCancelled = true;
+  $("externalCancelBtn").disabled = true;
+  $("externalStatus").textContent = "Cancelling import…";
+  bridge.cancelExternalImport();
+};
+$("externalImportBtn").onclick = () => {
+  if (!bridge || externalBusy) return;
+  const target = $("externalTarget").value.trim();
+  if (!target) {
+    $("externalStatus").textContent = "Enter an authorised origin.";
+    return;
+  }
+  const source = $("externalSource").value;
+  externalCancelled = false;
+  $("externalProgress").removeAttribute("value");
+  $("externalStatus").textContent = "Choose a report file…";
+  setExternalBusy(true);
+  bridge.externalImport(target, source);
+};
+
+function onExternalProgress(stage, done, total) {
+  if (!externalBusy || externalCancelled) return;
+  const progress = $("externalProgress");
+  if (total > 0) {
+    progress.max = total;
+    progress.value = done;
+  } else {
+    progress.removeAttribute("value");
+  }
+  $("externalStatus").textContent = total ? `${stage} · ${done} / ${total}` : stage;
+}
+
+function onExternalDone(raw) {
+  if (!externalBusy) return;
+  setExternalBusy(false);
+  const result = JSON.parse(raw);
+  if (result.cancelled || externalCancelled) {
+    $("externalStatus").textContent = "Import cancelled.";
+    return;
+  }
+  if (result.error) {
+    $("externalStatus").textContent = result.error;
+    return;
+  }
+  snapshot();
+  try {
+    cy.batch(() => {
+      const root = addEntity(result.root).node;
+      for (const child of result.children) {
+        const node = addEntity(child.entity, root.position()).node;
+        if (node.id() !== root.id()) addEdge(root.id(), node.id(), child.label);
+      }
+    });
+    layout();
+    updateCounts();
+    const { accepted, skipped, duplicates } = result.summary;
+    const msg = `${accepted} observations imported. ${skipped} skipped, ${duplicates} duplicates.`;
+    $("externalStatus").textContent = msg;
+    log(msg, "ok");
+    bridge.recordExternalImport(JSON.stringify(result.summary), (raw) => {
+      const saved = JSON.parse(raw);
+      if (saved.error) log(saved.error, "warn");
+      refreshExternalHistory();
+    });
+  } catch (e) {
+    undo();
+    $("externalStatus").textContent = "Import failed: " + e.message;
+  }
+}
+
+function fillTable(body, values) {
+  body.replaceChildren();
+  for (const cells of values) {
+    const row = body.insertRow();
+    for (const value of cells) row.insertCell().textContent = value;
+  }
+}
 
 const FILE_ACTIONS = {
   open: () => bridge.openGraph(),
@@ -1133,6 +1201,7 @@ $("filter").addEventListener("input", (e) => {
   hits.addClass("hit");
 });
 document.addEventListener("keydown", (e) => {
+  if ($("externalDialog").open) return;
   if (!$("modal").hidden) { if (e.key === "Escape") $("modal").hidden = true; return; }
   if (!$("palette").hidden) return;
   if (e.key === "k" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPalette(); return; }
@@ -1193,6 +1262,8 @@ if (typeof QWebChannel === "undefined") {
     bridge.compareLoaded.connect(onCompare);
     bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });
     bridge.screenshotDone.connect(onScreenshot);
+    bridge.externalProgress.connect(onExternalProgress);
+    bridge.externalDone.connect(onExternalDone);
     bridge.machineSpecs((sp) => buildMachines(JSON.parse(sp)));
     bridge.getSettings((s) => { const gt = JSON.parse(s).group_threshold; if (gt >= 5) GROUP_THRESHOLD = gt; });
     bridge.pluginStatus((s) => {

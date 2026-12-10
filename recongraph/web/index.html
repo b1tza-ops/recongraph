@@ -105,20 +105,31 @@
   </select>
   <div class="row"><button id="cancelMon">Cancel</button><button id="saveMon" class="primary">Create</button></div>
 </div></div>
-<dialog id="externalDialog" style="max-width:440px;width:90%;padding:20px">
-  <h3>External tools</h3>
-  <p>Installed binaries (not executed):</p>
-  <pre id="externalInventory"></pre>
-  <label for="externalTarget">Authorised HTTP(S) origin</label>
-  <input id="externalTarget" placeholder="https://example.test" style="width:100%">
-  <label for="externalSource">Report format</label>
-  <select id="externalSource"><option value="ffuf">FFUF JSON</option><option value="gobuster">Gobuster directory text</option></select>
-  <p>Import an existing report. Explicit scope is required; observations remain unverified.</p>
-  <button id="externalImportBtn">Import report…</button>
-  <button id="externalCloseBtn">Close</button>
+<dialog id="externalDialog" class="workstation-dialog" aria-labelledby="externalHeading">
+  <h3 id="externalHeading">External tools</h3>
+  <details>
+    <summary>Tool inventory</summary>
+    <table>
+      <thead><tr><th scope="col">Tool</th><th scope="col">On PATH</th><th scope="col">Report import</th></tr></thead>
+      <tbody id="externalInventory"></tbody>
+    </table>
+  </details>
+  <div class="workstation-fields">
+    <label for="externalTarget">Authorised HTTP(S) origin</label>
+    <input id="externalTarget" placeholder="https://example.test" spellcheck="false">
+    <label for="externalSource">Report format</label>
+    <select id="externalSource"></select>
+  </div>
+  <p class="muted">Explicit scope is required. Imported observations are unverified.</p>
+  <div class="workstation-actions">
+    <button id="externalImportBtn" class="primary" disabled>Import report…</button>
+    <button id="externalCancelBtn" hidden>Cancel import</button>
+    <button id="externalCloseBtn">Close</button>
+  </div>
   <p id="externalStatus" role="status"></p>
+  <progress id="externalProgress" aria-label="Report import progress" hidden></progress>
   <h4>Recent imports</h4>
-  <pre id="externalHistory" style="max-height:180px;overflow:auto;white-space:pre-wrap"></pre>
+  <pre id="externalHistory"></pre>
 </dialog>
 <script src="icons.js"></script>
 <script src="graph.js"></script>
