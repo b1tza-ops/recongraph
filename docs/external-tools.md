@@ -26,3 +26,9 @@ Configure an explicit authorised scope before importing. The resulting graph ope
 4. Review the accepted/skipped counts. Imported observations merge into the current graph and can be undone or exported normally.
 
 The dialog does not launch external binaries. The same scope and report validation rules as the CLI apply.
+
+## Local import history
+
+Completed CLI imports record aggregate counts and timestamps in a local SQLite database under the ReconGraph data directory. The latest 1000 entries are retained; URLs, report paths and report contents are not stored in this database. Desktop imports are not yet recorded.
+
+Use `recongraph-cli external history --limit 20` to view recent entries and `recongraph-cli external history --clear` to clear them. Clearing history does not delete saved investigations.
