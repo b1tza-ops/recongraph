@@ -32,3 +32,13 @@ The dialog does not launch external binaries. The same scope and report validati
 Completed CLI imports record aggregate counts and timestamps in a local SQLite database under the ReconGraph data directory. The latest 1000 entries are retained; URLs, report paths and report contents are not stored in this database. Desktop imports are also recorded after successful graph integration. The External tools dialog shows the latest 20 entries.
 
 Use `recongraph-cli external history --limit 20` to view recent entries and `recongraph-cli external history --clear` to clear them. Clearing history does not delete saved investigations.
+
+## Gobuster directory report import
+
+Select Gobuster directory text in the desktop dialog, or use the CLI:
+
+```sh
+recongraph-cli external import-gobuster existing-report.txt --target https://example.test -o graph.json
+```
+
+The adapter recognises directory-mode text records containing a path and HTTP status, optionally followed by a size. Other formats and redirect annotations are skipped. The shared validation and history workflow applies to both adapters. This is offline import only.
