@@ -44,7 +44,12 @@
 <main>
   <div id="cy"></div>
   <aside id="panel">
-    <div class="tabs"><button id="tabDetails" class="on">Details</button><button id="tabList">Entities</button></div>
+    <div class="tabs"><button id="tabDetails" class="on">Details</button><button id="tabList">Entities</button><button id="tabMon">Monitors</button></div>
+    <div id="monView" hidden>
+      <button id="newMonBtn" class="primary" style="width:100%">+ Monitor this investigation</button>
+      <p class="muted" style="margin:8px 0">Re-scans your targets on a schedule and notifies you when something changes. Runs while the app is open.</p>
+      <div id="monBody"></div>
+    </div>
     <div id="listView" hidden>
       <div class="lrow"><select id="listType"><option value="">All types</option></select>
         <input id="listFilter" placeholder="Filter…" spellcheck="false"></div>
@@ -79,6 +84,22 @@
   <p class="muted">API keys unlock extra transforms (marked 🔑). Stored locally in <code id="cfgPath"></code>.</p>
   <div id="keyFields"></div>
   <div class="row"><button id="cancelSettings">Cancel</button><button id="saveSettings" class="primary">Save</button></div>
+</div></div>
+<div id="monModal" hidden><div class="box">
+  <h3 id="monTitle">New monitor</h3>
+  <label>Name</label><input id="monName" spellcheck="false" placeholder="e.g. acme.com weekly">
+  <label>Targets (one per line) — pre-filled from the current graph's root entities</label>
+  <textarea id="monTargets" rows="3" spellcheck="false"></textarea>
+  <label>Machines to run each time</label>
+  <div id="monMachines"></div>
+  <label>How often</label>
+  <select id="monInterval">
+    <option value="3600">Every hour</option>
+    <option value="21600">Every 6 hours</option>
+    <option value="86400" selected>Daily</option>
+    <option value="604800">Weekly</option>
+  </select>
+  <div class="row"><button id="cancelMon">Cancel</button><button id="saveMon" class="primary">Create</button></div>
 </div></div>
 <script src="graph.js"></script>
 </body>

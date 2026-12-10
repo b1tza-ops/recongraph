@@ -405,13 +405,124 @@ $("dNotes").addEventListener("change", (e) => {
 });
 
 /* ---------- tabs + entity list ---------- */
-function setTab(list) {
-  $("tabList").classList.toggle("on", list); $("tabDetails").classList.toggle("on", !list);
-  $("listView").hidden = !list; $("detailView").hidden = list;
-  if (list) renderList();
+function setTab(which) {
+  const tab = which === true ? "list" : which === false ? "details" : which;  // back-compat: bool
+  for (const [name, btn, view] of [["details", "tabDetails", "detailView"], ["list", "tabList", "listView"],
+                                   ["mon", "tabMon", "monView"]]) {
+    $(btn).classList.toggle("on", tab === name);
+    $(view).hidden = tab !== name;
+  }
+  if (tab === "list") renderList();
+  if (tab === "mon") renderMonitors();
 }
-$("tabDetails").onclick = () => setTab(false);
-$("tabList").onclick = () => setTab(true);
+$("tabDetails").onclick = () => setTab("details");
+$("tabList").onclick = () => setTab("list");
+$("tabMon").onclick = () => setTab("mon");
+
+function loadGraphText(s) {
+  const g = JSON.parse(s);
+  snapshot();
+  cy.elements().remove();
+  cy.add(g.elements);
+  cy.nodes().removeClass("busy").forEach((n) => setProps(n, n.data("props") || {}));
+  const unplaced = (g.elements.nodes || []).some((n) => !n.position);
+  if (unplaced) {  // graphs made headless (CLI / monitor) have no positions
+    runLayout({ ...organicOpts(true), animate: false });
+    cy.fit(undefined, 40);
+  } else if (g.zoom) { cy.zoom(g.zoom); cy.pan(g.pan); } else cy.fit(undefined, 40);
+  updateCounts();
+  log(`Loaded ${cy.nodes().length} entities`, "ok");
+}
+
+/* ---------- monitors ---------- */
+const INTERVAL_LABEL = { 3600: "hourly", 21600: "every 6h", 86400: "daily", 604800: "weekly" };
+function intervalText(s) { return INTERVAL_LABEL[s] || `every ${Math.round(s / 3600)}h`; }
+function renderMonitors() {
+  bridge.listMonitors((s) => {
+    const mons = JSON.parse(s), box = $("monBody");
+    box.innerHTML = "";
+    if (!mons.length) { box.innerHTML = '<div class="more">No monitors yet.</div>'; return; }
+    mons.forEach((m) => {
+      const c = m.last_change;
+      const changed = c && c.changed;
+      const statusBits = [];
+      if (c) {
+        if (c.baseline) statusBits.push("baseline set");
+        else if (changed) statusBits.push(`${c.added || 0} new, ${c.newly_flagged || 0} flagged, ${c.gone || 0} gone`);
+        else statusBits.push("no change");
+      }
+      const d = document.createElement("div");
+      d.className = "moncard" + (changed ? " changed" : "");
+      d.innerHTML = `<div class="monhead"><b></b><span class="monctl"></span></div>
+        <div class="muted mon-sub"></div><div class="mon-status"></div>`;
+      d.querySelector("b").textContent = m.name;
+      d.querySelector(".mon-sub").textContent =
+        `${m.targets.join(", ")} · ${m.machines.join(", ")} · ${intervalText(m.interval)}` +
+        (m.running ? " · running…" : m.enabled ? (m.next_run ? ` · next ${m.next_run}` : "") : " · paused");
+      d.querySelector(".mon-status").textContent =
+        (m.last_run ? `last run ${m.last_run}: ${statusBits.join("")}` : "not run yet") +
+        (c && c.error ? ` — ${c.error}` : "");
+      const ctl = d.querySelector(".monctl");
+      const btn = (label, title, fn) => { const b = document.createElement("button"); b.textContent = label;
+        b.title = title; b.className = "iconbtn"; b.onclick = fn; ctl.appendChild(b); };
+      btn("▶", "Run now", () => bridge.runMonitorNow(m.id));
+      btn(m.enabled ? "⏸" : "▶▶", m.enabled ? "Pause" : "Resume",
+          () => bridge.updateMonitor(JSON.stringify({ id: m.id, enabled: !m.enabled })));
+      if (c && (changed || c.details)) btn("⋯", "Show last changes", () => showMonDetails(m));
+      btn("🗑", "Delete monitor", () => { if (confirm(`Delete monitor "${m.name}"?`)) bridge.deleteMonitor(m.id); });
+      if (m.last_run) {
+        btn("⇲", "Load this monitor's latest graph", () => {
+          bridge.monitorState(m.id, (g) => { if (g) { loadGraphText(g); setTab("details"); } });
+        });
+      }
+      box.appendChild(d);
+    });
+  });
+}
+function showMonDetails(m) {
+  const c = m.last_change || {};
+  const lines = (c.details || []);
+  log(`Monitor "${m.name}" — ${m.last_run}: ${c.added || 0} new, ${c.newly_flagged || 0} newly flagged, ${c.gone || 0} gone`,
+      c.changed ? "warn" : "ok");
+  lines.forEach((l) => log("  " + l, l.startsWith("⚑") ? "err" : ""));
+}
+// monitor dialog
+function openMonitorDialog() {
+  const roots = cy.nodes().filter((n) => n.indegree(false) === 0);
+  const targets = (roots.length ? roots : cy.nodes()).map((n) => n.data("value"));
+  $("monName").value = targets[0] ? targets[0] : "";
+  $("monTargets").value = targets.join("\n");
+  // machine checkboxes (exclude active ⚡ machines from scheduled runs by default)
+  const box = $("monMachines"); box.innerHTML = "";
+  Object.entries(MACHINE_SPECS).forEach(([key, spec]) => {
+    const id = "mon_m_" + key;
+    const wrap = document.createElement("label"); wrap.className = "chk";
+    wrap.innerHTML = `<input type="checkbox" id="${id}" value="${key}" ${spec.active ? "" : ""}> ${spec.label}`;
+    if (["footprint", "security"].includes(key)) wrap.querySelector("input").checked = true;
+    if (spec.active) wrap.querySelector("input").dataset.active = "1";
+    box.appendChild(wrap);
+  });
+  $("monModal").hidden = false;
+}
+$("newMonBtn").onclick = openMonitorDialog;
+$("cancelMon").onclick = () => { $("monModal").hidden = true; };
+$("saveMon").onclick = async () => {
+  const targetLines = $("monTargets").value.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+  if (!targetLines.length) return alert("Add at least one target.");
+  const machines = [...document.querySelectorAll("#monMachines input:checked")].map((i) => i.value);
+  if (!machines.length) return alert("Pick at least one machine.");
+  const activeChosen = [...document.querySelectorAll("#monMachines input:checked")].some((i) => i.dataset.active);
+  if (activeChosen && !confirm("This monitor includes an ACTIVE machine that sends traffic to the targets on every run. " +
+      "Only schedule this for systems you own or are authorised to test. Continue?")) return;
+  // resolve each line to {type, value} via Python
+  const ents = await new Promise((res) => bridge.prepareEntities(targetLines.join("\n"), "Auto", (s) => res(JSON.parse(s))));
+  const targets = ents.map((e) => ({ type: e.type, value: e.value }));
+  bridge.createMonitor(JSON.stringify({ name: $("monName").value.trim(), targets, machines,
+    interval: parseInt($("monInterval").value, 10) }));
+  $("monModal").hidden = true;
+  setTab("mon");
+  log(`Monitor created for ${targets.map((t) => t.value).join(", ")}`, "ok");
+};
 let listTimer = null;
 function scheduleList() { if (!$("listView").hidden) { clearTimeout(listTimer); listTimer = setTimeout(renderList, 250); } }
 function renderList() {
@@ -786,22 +897,10 @@ if (typeof QWebChannel === "undefined") {
     bridge = channel.objects.bridge;
     bridge.transformDone.connect(onDone);
     bridge.transformFailed.connect(onFail);
-    bridge.graphLoaded.connect((s) => {
-      const g = JSON.parse(s);
-      snapshot();
-      cy.elements().remove();
-      cy.add(g.elements);
-      cy.nodes().removeClass("busy").forEach((n) => setProps(n, n.data("props") || {}));
-      const unplaced = (g.elements.nodes || []).some((n) => !n.position);
-      if (unplaced) {  // graphs made by recongraph-cli have no positions
-        runLayout({ ...organicOpts(true), animate: false });
-        cy.fit(undefined, 40);
-      } else if (g.zoom) { cy.zoom(g.zoom); cy.pan(g.pan); } else cy.fit(undefined, 40);
-      updateCounts();
-      log(`Loaded ${cy.nodes().length} entities`, "ok");
-    });
+    bridge.graphLoaded.connect(loadGraphText);
     bridge.listImported.connect((text) => addMany(text, "Auto"));
     bridge.compareLoaded.connect(onCompare);
+    bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });
     bridge.machineSpecs((sp) => buildMachines(JSON.parse(sp)));
     bridge.pluginStatus((s) => {
       const p = JSON.parse(s);

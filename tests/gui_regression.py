@@ -209,6 +209,38 @@ def s_github_check():
              " !JSON.stringify(f.data('props')).includes('Sup3rS3cret'); })()")
 
 
+@step(400)
+def s_monitor_open():
+    # open the monitor dialog from the current graph, create a daily footprint monitor
+    js("setTab('mon'); openMonitorDialog(); null")
+
+
+@step(400)
+def s_monitor_create():
+    js("$('monName').value = 'test monitor'; $('monTargets').value = 'acme.test'; "
+       "document.querySelector('#monMachines input[value=footprint]').checked = true; "
+       "$('monInterval').value = '86400'; $('saveMon').click(); null")
+
+
+@step(1500)
+def s_monitor_check():
+    js_check("monitor created and listed", "/test monitor/.test($('monBody').innerText)")
+    # run it now and confirm a baseline run completes
+    js("bridge.listMonitors(s => { const m = JSON.parse(s)[0]; window._monId = m.id; bridge.runMonitorNow(m.id); }); null")
+
+
+@step(2500)
+def s_monitor_ran():
+    js_check("monitor ran and recorded a result",
+             "$('monBody').innerText.includes('last run') || $('monBody').innerText.includes('baseline')")
+    js("bridge.deleteMonitor(window._monId); null")
+
+
+@step(500)
+def s_monitor_deleted():
+    js_check("monitor deleted", "!/test monitor/.test($('monBody').innerText)")
+
+
 @step(500)
 def s_close():
     w.close()  # should autosave via closeEvent, then quit

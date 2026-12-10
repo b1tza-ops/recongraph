@@ -79,3 +79,16 @@ main { grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; }
 #palList { max-height: 50vh; overflow: auto; padding: 4px; }
 .pi { padding: 7px 10px; border-radius: 5px; cursor: pointer; } .pi small { display: block; color: var(--muted); }
 .pi.on, .pi:hover { background: var(--accent); color: #fff; } .pi.on small, .pi:hover small { color: #dbeafe; }
+
+/* monitors */
+.moncard { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #0c0f14; }
+.moncard.changed { border-color: var(--err); }
+.monhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.mon-sub { font-size: 11px; margin: 3px 0; }
+.mon-status { font-size: 12px; }
+.monctl { display: flex; gap: 2px; flex: none; }
+.iconbtn { padding: 2px 6px; font-size: 12px; line-height: 1.4; }
+#monModal label { display: block; margin: 10px 0 4px; color: var(--muted); }
+#monModal input:not([type=checkbox]), #monModal textarea, #monModal select { width: 100%; }
+#monMachines { display: flex; flex-direction: column; gap: 4px; }
+#monMachines label { margin: 0; color: var(--text); }

@@ -1,4 +1,4 @@
-# ReconGraph v0.7
+# ReconGraph v0.8
 
 A Maltego-style OSINT link-analysis desktop app. Add an entity, run transforms on it,
 and build up a graph of related infrastructure.
@@ -90,6 +90,22 @@ keys, connection strings with passwords, `DB_PASSWORD=...` and so on) are flagge
   usable credential. Open the file on GitHub to see the full match.
 - Placeholders (`changeme`, `${API_KEY}`) and references (`settings.DB_PASSWORD`, `getenv(...)`) are ignored.
 - GitHub allows about 10 code searches a minute, so one domain takes roughly 45 seconds.
+
+## Monitoring (in the app)
+
+The **Monitors** tab (right panel) re-scans an investigation on a schedule and notifies you when something changes
+— no cron needed.
+
+- **+ Monitor this investigation** pre-fills the current graph's root entities as targets. Pick which machines to
+  run (Footprint and Security sweep by default) and how often (hourly to weekly).
+- Each run scans fresh, diffs against the previous run, and records what's new, gone or newly flagged. A changed run
+  raises a desktop notification (system tray, or `notify-send` on Linux) and is highlighted in the list.
+- **▶** runs a monitor now, **⏸** pauses it, **⇲** loads its latest graph, **🗑** deletes it. Each monitor's state
+  lives in `~/.local/share/recongraph/monitors/`.
+- Monitors run while the app is open. For unattended monitoring on a server, use the CLI `monitor` command with cron
+  (see above) instead.
+- Scheduling an **active ⚡** machine (it sends traffic to the target on every run) asks for confirmation first, and
+  still respects your Scope.
 
 ## Active transforms ⚡ and scope
 

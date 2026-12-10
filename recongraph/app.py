@@ -10,13 +10,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
+import shutil
+import subprocess
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
-from . import cache, config, plugins, report
+from . import cache, config, monitor, plugins, report
 from .csvexport import graph_to_csv
 from . import transforms  # noqa: F401  (registers transforms)
 from .model import ENTITY_TYPES, Entity, guess_type, run_transform, transforms_for
@@ -32,13 +34,19 @@ class Bridge(QObject):
     graphLoaded = Signal(str)
     listImported = Signal(str)
     compareLoaded = Signal(str)
+    monitorsChanged = Signal(str)   # monitor list changed / a run finished
     _finished = Signal(str, bool)  # internal: worker thread -> GUI thread
+    _monitorResult = Signal(str, str)  # internal: scheduler thread -> GUI thread
 
     def __init__(self, window: QMainWindow):
         super().__init__()
         self.window = window
         self.pool = ThreadPoolExecutor(max_workers=8)
         self._finished.connect(self._relay)
+        self._monitorResult.connect(self._onMonitorResult)
+        self.monitors = monitor.MonitorManager(
+            on_result=lambda mid, res: self._monitorResult.emit(mid, json.dumps(res, default=str)))
+        self.monitors.start()
 
     @Slot(str, bool)
     def _relay(self, payload: str, ok: bool):
@@ -138,6 +146,58 @@ class Bridge(QObject):
             base["error"] = f"{type(ex).__name__}: {ex}"
             self._finished.emit(json.dumps(base), False)
 
+    # ---- monitoring ----
+    @Slot(result=str)
+    def listMonitors(self) -> str:
+        return json.dumps(self.monitors.list())
+
+    @Slot(str, result=str)
+    def createMonitor(self, payload: str) -> str:
+        d = json.loads(payload)
+        mon = self.monitors.create(d.get("name", ""), d["targets"], d["machines"], int(d["interval"]))
+        self.monitorsChanged.emit(self.listMonitors())
+        return mon.id
+
+    @Slot(str)
+    def updateMonitor(self, payload: str):
+        d = json.loads(payload)
+        self.monitors.update(d.pop("id"), **d)
+        self.monitorsChanged.emit(self.listMonitors())
+
+    @Slot(str)
+    def deleteMonitor(self, mon_id: str):
+        self.monitors.delete(mon_id)
+        self.monitorsChanged.emit(self.listMonitors())
+
+    @Slot(str)
+    def runMonitorNow(self, mon_id: str):
+        self.monitors.run_now(mon_id)
+        self.monitorsChanged.emit(self.listMonitors())
+
+    @Slot(str, result=str)
+    def monitorState(self, mon_id: str) -> str:
+        mon = self.monitors.monitors.get(mon_id)
+        if mon and mon.state_path.exists():
+            return mon.state_path.read_text(encoding="utf-8")
+        return ""
+
+    def _onMonitorResult(self, mon_id: str, result_json: str):
+        result = json.loads(result_json)
+        self.monitorsChanged.emit(self.listMonitors())
+        mon = self.monitors.monitors.get(mon_id)
+        name = mon.name if mon else "Monitor"
+        if result.get("error"):
+            self.window.notify("ReconGraph monitor error", f"{name}: {result['error']}")
+        elif result.get("changed"):
+            bits = []
+            if result.get("added"):
+                bits.append(f"{result['added']} new")
+            if result.get("newly_flagged"):
+                bits.append(f"{result['newly_flagged']} newly flagged")
+            if result.get("gone"):
+                bits.append(f"{result['gone']} gone")
+            self.window.notify(f"ReconGraph: {name} changed", ", ".join(bits) or "changes detected")
+
     @Slot(str)
     def saveGraph(self, graph_json: str):
         path, _ = QFileDialog.getSaveFileName(self.window, "Save investigation",
@@ -209,6 +269,28 @@ class MainWindow(QMainWindow):
         self.view.load(QUrl.fromLocalFile(str(WEB_DIR / "index.html")))
         self.setCentralWidget(self.view)
         self._closing = False
+        self.tray = None
+        icon = QIcon(str(Path(__file__).resolve().parent / "icon.svg"))
+        try:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.tray = QSystemTrayIcon(icon, self)
+                self.tray.setToolTip("ReconGraph")
+                self.tray.show()
+        except Exception:
+            self.tray = None
+
+    def notify(self, title: str, message: str):
+        """Desktop notification: system tray balloon, with notify-send as a fallback on Linux."""
+        if self.tray is not None:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            self.tray.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, 15000)
+            return
+        if shutil.which("notify-send"):
+            try:
+                subprocess.Popen(["notify-send", "-a", "ReconGraph", title, message])
+            except OSError:
+                pass
 
     def closeEvent(self, event):
         """Grab the graph from the page and autosave it before closing."""
@@ -216,6 +298,8 @@ class MainWindow(QMainWindow):
             return event.accept()
         event.ignore()
         self._closing = True
+
+        self.bridge.monitors.stop()
 
         def save_and_close(graph_json):
             try:
