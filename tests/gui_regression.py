@@ -20,6 +20,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from recongraph import app as appmod  # noqa: E402
 from recongraph import external_tools, import_history, report  # noqa: E402
+
+_REAL_IMPORT_REPORT = external_tools.import_report
 from recongraph.model import REGISTRY, TransformResult  # noqa: E402
 
 
@@ -497,6 +499,46 @@ def s_damaged_history_check():
              "!$('dashboardContent').hidden && $('dashboardObservations').textContent === '0' && "
              "$('dashboardHistoryStatus').textContent === 'Local assessment history unavailable'")
     js("$('dashboardCloseBtn').click(); null")
+
+
+@step(300)
+def s_big_import_setup():
+    # regression: imports re-laid out the whole graph (moving hand-placed nodes) and never grouped big result sets
+    external_tools.import_report = _REAL_IMPORT_REPORT
+    path = os.path.join(TMP, "ffuf-big.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"results": [{"url": f"https://acme.test/p{i}", "status": 200, "length": i} for i in range(400)]},
+                  handle)
+    appmod.QFileDialog.getOpenFileName = staticmethod(lambda *args: (path, ""))
+    js("cy.getElementById('Domain:acme.test').position({x: 4321, y: -777}); window._t0 = performance.now(); "
+       "$('externalBtn').click(); $('externalTarget').value = 'https://acme.test'; null")
+
+
+@step(500)
+def s_big_import_run():
+    js("$('externalSource').value = 'ffuf'; $('externalImportBtn').click(); null")
+
+
+@step(2500)
+def s_big_import_check():
+    js_check("import doesn't move nodes the user placed",
+             "(() => { const p = cy.getElementById('Domain:acme.test').position(); return p.x === 4321 && p.y === -777; })()")
+    js_check("a big import is folded into a group, every observation kept",
+             "cy.nodes('[?group]').filter(g => g.data('gparent') === 'URL:https://acme.test').length === 1 && "
+             "cy.nodes('[?group]').filter(g => g.data('gparent') === 'URL:https://acme.test')[0].data('count') === 402 && "
+             "allEntityData().filter(e => /acme\\.test\\/p\\d+$/.test(e.data.value)).length === 400")
+    js_check("placing 1,000 new nodes is fast and overlap-free", """(() => {
+      const root = cy.add({data: {id: 'fanroot', type: 'Domain', value: 'fanroot.test', props: {}}, position: {x: 90000, y: 0}});
+      const fresh = cy.add(Array.from({length: 1000}, (_, i) => ({data: {id: 'fan' + i, type: 'URL', value: 'f' + i, props: {}},
+                                                                  position: {x: 90000, y: 0}})));
+      const t = performance.now(); fanOut(root, fresh.toArray()); const ms = performance.now() - t;
+      const pts = fresh.map(n => n.position()); let close = 0;
+      for (let a = 0; a < pts.length; a++) for (let b = a + 1; b < pts.length; b++)
+        if (Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y) < MIN_GAP - 0.5) close++;
+      root.remove(); fresh.remove();
+      return ms < 1000 && close === 0;
+    })()""")
+    js("$('externalCloseBtn').click(); null")
 
 
 @step(500)

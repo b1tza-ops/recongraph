@@ -5,7 +5,7 @@ from html import escape
 
 ORDER = ["Domain", "IP", "URL", "Email", "CodeFile", "Repository", "Certificate", "Port", "Technology", "ASN",
          "Netblock", "Organization", "Registrar", "Location"]
-HIGHLIGHT_KEYS = ("leak", "url", "exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
+HIGHLIGHT_KEYS = ("http_status", "redirect", "external_source", "verification", "leak", "url", "exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
                   "takeover_risk", "email_grade", "email_issues", "dmarc_policy", "cname_chain", "vulns", "missing_security_headers", "tls_error", "tls_expires", "vt_malicious",
                   "spf", "dmarc", "registration", "expiration", "title", "notes", "product", "role")
 

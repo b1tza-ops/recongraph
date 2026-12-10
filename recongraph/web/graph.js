@@ -183,19 +183,30 @@ function freeSpotNear(c, ignore = new Set(), startR = 0, grid = null) {
   return { x: c.x + (Math.random() - .5) * 400, y: c.y + (Math.random() - .5) * 400 };
 }
 function fanOut(source, nodes) {
+  // Place new nodes on rings around `source`, filling each ring's free slots before moving outward.
+  // Every candidate spot is checked once against a spatial grid, so this is linear in the number of
+  // nodes (the old per-node spiral search took ~8 s for 1,000 results and froze the app on big imports).
+  nodes = cy.collection(nodes).filter((n) => !n.removed());
   if (!nodes.length) return;
   const c = source.position();
   const grid = new Grid(new Set(nodes.map((n) => n.id())));  // existing nodes only
-  const r = 110 + Math.min(nodes.length, 40) * 5;
   const offset = Math.random() * Math.PI * 2;
-  cy.batch(() => nodes.forEach((n, i) => {
-    // preferred slot on a ring round the source; fall back to the nearest free spot outward
-    const a = offset + (2 * Math.PI * i) / nodes.length;
-    const want = { x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) };
-    const pos = grid.free(want) ? want : freeSpotNear(want, undefined, 0, grid);
-    n.position(pos);
-    grid.put(pos);
-  }));
+  let r = 110 + Math.min(nodes.length, 40) * 5, i = 0, guard = 0;
+  cy.batch(() => {
+    while (i < nodes.length && guard++ < 5000) {
+      const cap = Math.max(6, Math.floor((2 * Math.PI * r) / MIN_GAP));
+      const slots = Math.min(cap, nodes.length - i);  // spread what's left evenly round this ring
+      for (let k = 0; k < slots && i < nodes.length; k++) {
+        const a = offset + (2 * Math.PI * k) / slots;
+        const pos = { x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) };
+        if (!grid.free(pos)) continue;
+        nodes[i++].position(pos);
+        grid.put(pos);
+      }
+      r += MIN_GAP;
+    }
+    for (; i < nodes.length; i++) nodes[i].position(freeSpotNear(c, new Set([nodes[i].id()])));  // pathological fallback
+  });
 }
 
 /* ---------- grouping: collapse a parent's many same-type leaf children into one "+N" node ---------- */
@@ -225,21 +236,36 @@ function expandGroupsUnder(parent, type) {
   });
 }
 let machinesRunning = 0;  // auto-grouping waits until no machine is running
+function groupLabel(count, type, flagged) {
+  return `+${count} ${type}${count > 1 ? "s" : ""}` + (flagged ? ` (${flagged}⚑)` : "");
+}
 function collapseGroup(parentId, type) {
   const members = leafChildrenByType(parentId, type);
-  if (members.length < 2) return null;
-  snapshot();
   const parent = cy.getElementById(parentId);
-  const id = `group:${parentId}:${type}:${++groupSeq}`;
+  // one group per parent and type: new members join an existing group instead of starting a second one
+  const existing = parent.outgoers("node[?group]").filter((g) => g.data("gparent") === parentId && g.data("gtype") === type);
+  if (members.length < (existing.length ? 1 : 2)) return null;
+  snapshot();
   const stored = members.map((n) => ({ node: n.json(), edges: n.connectedEdges().map((e) => e.json()) }));
   const flagged = members.filter((n) => n.data("flag")).length;
-  const g = cy.add({ group: "nodes", position: { x: parent.position("x"), y: parent.position("y") },
-    data: { id, group: true, gtype: type, gparent: parentId, count: members.length, flagged,
-            members: stored, label: `+${members.length} ${type}${members.length > 1 ? "s" : ""}` +
-            (flagged ? ` (${flagged}⚑)` : ""), type } });
-  addEdge(parentId, id, `${members.length} ${type}s`);
-  members.remove();
-  fanOut(parent, g);
+  let g;
+  if (existing.length) {
+    g = existing[0];
+    const count = g.data("count") + members.length, allFlagged = (g.data("flagged") || 0) + flagged;
+    g.data({ members: [...(g.data("members") || []), ...stored], count, flagged: allFlagged,
+             label: groupLabel(count, type, allFlagged) });
+    parent.edgesTo(g).remove();  // the link label carries the count
+    addEdge(parentId, g.id(), `${count} ${type}s`);
+    members.remove();
+  } else {
+    const id = `group:${parentId}:${type}:${++groupSeq}`;
+    g = cy.add({ group: "nodes", position: { x: parent.position("x"), y: parent.position("y") },
+      data: { id, group: true, gtype: type, gparent: parentId, count: members.length, flagged,
+              members: stored, label: groupLabel(members.length, type, flagged), type } });
+    addEdge(parentId, id, `${members.length} ${type}s`);
+    members.remove();
+    fanOut(parent, g);
+  }
   log(`Grouped ${members.length} ${type} nodes under ${parent.data("value")} — double-click to expand`, "ok");
   updateCounts();
   return g;
@@ -1147,14 +1173,24 @@ function onExternalDone(raw) {
       .filter(entry => entry.group && importedIds.has(entry.data.id))
       .map(entry => entry.group));
     groups.forEach(group => expandGroup(group, { quiet: true }));
+    let root = null;
+    const fresh = [];
     cy.batch(() => {
-      const root = addEntity(result.root).node;
+      const added = addEntity(result.root);
+      root = added.node;
+      if (added.isNew && cy.nodes().length > 1) root.position(freeSpotNear(root.position(), new Set([root.id()])));
       for (const child of result.children) {
-        const node = addEntity(child.entity, root.position()).node;
+        const { node, isNew } = addEntity(child.entity, root.position());
+        if (isNew) fresh.push(node);
         if (node.id() !== root.id()) addEdge(root.id(), node.id(), child.label);
       }
     });
-    layout();
+    // place only the new nodes around their root (like transform results) instead of re-laying out the
+    // whole graph, which threw away the user's own arrangement; then group big result sets
+    fanOut(root, fresh);
+    maybeAutoGroup(root.id(), fresh);
+    if (cy.nodes().length === fresh.length + 1) cy.fit(undefined, 40);
+    else cy.animate({ center: { eles: root } }, { duration: 300 });
     updateCounts();
     const { accepted, skipped, duplicates } = result.summary;
     const msg = `${accepted} observations imported. ${skipped} skipped, ${duplicates} duplicates.`;
