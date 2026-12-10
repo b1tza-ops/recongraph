@@ -5,6 +5,7 @@ This module never launches a scan or makes network requests.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import stat
 from datetime import datetime, timezone
@@ -35,8 +36,8 @@ def _origin(value: str) -> tuple[str, str, int]:
     return u.scheme, u.hostname.lower().rstrip("."), u.port or (443 if u.scheme == "https" else 80)
 
 
-def import_ffuf(path: str | Path, target: str) -> TransformResult:
-    """Convert an existing FFUF JSON report to scoped URL observations."""
+def _import_report(path: str | Path, target: str, source_name: str) -> TransformResult:
+    """Convert existing reports into scoped URL observations."""
     origin = _origin(target)
     scope = config.scope()
     if not scope or not config.in_scope("URL", target, scope):
@@ -48,10 +49,24 @@ def import_ffuf(path: str | Path, target: str) -> TransformResult:
         raw = handle.read(MAX_REPORT_BYTES + 1)
     if len(raw) > MAX_REPORT_BYTES:
         raise ValueError("Report exceeds size limit")
-    payload = json.loads(raw)
-    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
-        raise ValueError("Expected FFUF JSON results array")
-    rows = payload["results"]
+    if source_name == "ffuf":
+        payload = json.loads(raw)
+        if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+            raise ValueError("Expected FFUF JSON results array")
+        rows = payload["results"]
+    elif source_name == "gobuster":
+        # Directory-mode text reports: only parse explicitly reported paths and statuses.
+        from urllib.parse import urljoin
+        rows = []
+        for line in raw.decode("utf-8").splitlines():
+            match = re.fullmatch(r"(/[^\s]*)\s+\(Status:\s*(\d{3})\)(?:\s+\[Size:\s*\d+\])?", line.strip())
+            if match:
+                reported_path, status = match.groups()
+                rows.append({"url": urljoin(target, reported_path), "status": int(status)})
+            elif line.strip():
+                rows.append(None)
+    else:
+        raise ValueError("Unsupported report format")
     if len(rows) > MAX_RESULTS:
         raise ValueError("Report exceeds result limit")
     result = TransformResult()
@@ -77,12 +92,29 @@ def import_ffuf(path: str | Path, target: str) -> TransformResult:
             duplicates += 1
             continue
         seen.add(identity)
-        result.add("URL", url, "observed in FFUF report",
-                   external_source="ffuf", http_status=status, verification="unverified")
-    result.props["external_import"] = {"source": "ffuf", "accepted": len(result.children),
+        result.add("URL", url, f"observed in {source_name.upper()} report",
+                   external_source=source_name, http_status=status, verification="unverified")
+    result.props["external_import"] = {"source": source_name, "accepted": len(result.children),
                                        "skipped": skipped, "duplicates": duplicates,
                                        "imported_at": datetime.now(timezone.utc).isoformat()}
     return result
+
+
+def import_ffuf(path: str | Path, target: str) -> TransformResult:
+    return _import_report(path, target, "ffuf")
+
+
+def import_gobuster(path: str | Path, target: str) -> TransformResult:
+    return _import_report(path, target, "gobuster")
+
+
+REPORT_ADAPTERS = {"ffuf": import_ffuf, "gobuster": import_gobuster}
+
+
+def import_report(source: str, path: str | Path, target: str) -> TransformResult:
+    if source not in REPORT_ADAPTERS:
+        raise ValueError("Unsupported report format")
+    return REPORT_ADAPTERS[source](path, target)
 
 
 def apply_import(graph, target: str, result: TransformResult) -> str:
