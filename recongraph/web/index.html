@@ -33,6 +33,7 @@
     <option disabled>──────────</option>
     <option value="report">Export HTML report…</option><option value="csv">Export CSV…</option>
     <option value="png">Export PNG…</option></select>
+  <button id="externalBtn" title="External tools and offline reports">External tools</button>
   <button id="settingsBtn" title="API keys">⚙</button>
   <button id="palBtn" title="Command palette (Ctrl+K)">⌘K</button>
   <button id="legendBtn" title="Icon legend">?</button>
@@ -104,6 +105,17 @@
   </select>
   <div class="row"><button id="cancelMon">Cancel</button><button id="saveMon" class="primary">Create</button></div>
 </div></div>
+<dialog id="externalDialog" style="max-width:440px;width:90%;padding:20px">
+  <h3>External tools</h3>
+  <p>Installed binaries (not executed):</p>
+  <pre id="externalInventory"></pre>
+  <label for="externalTarget">Authorised HTTP(S) origin</label>
+  <input id="externalTarget" placeholder="https://example.test" style="width:100%">
+  <p>Import an existing FFUF JSON report. Explicit scope is required; observations remain unverified.</p>
+  <button id="externalImportBtn">Import report…</button>
+  <button id="externalCloseBtn">Close</button>
+  <p id="externalStatus" role="status"></p>
+</dialog>
 <script src="icons.js"></script>
 <script src="graph.js"></script>
 </body>
