@@ -1,6 +1,10 @@
 # ReconGraph v0.8
 
-A Maltego-style OSINT link-analysis desktop app. Add an entity, run transforms on it,
+[![CI](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml/badge.svg)](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+A Maltego-style OSINT link-analysis desktop app and CLI. Add an entity, run transforms on it,
 and build up a graph of related infrastructure.
 
 ## Install

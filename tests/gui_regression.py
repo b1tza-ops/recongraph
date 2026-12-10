@@ -256,6 +256,10 @@ def finish():
     os._exit(1 if failed else 0)
 
 
+# On a loaded CI runner everything is slower; RG_TEST_SLOWDOWN scales every wait.
+SLOWDOWN = float(os.environ.get("RG_TEST_SLOWDOWN", "1"))
+
+
 def run_steps(i=0):
     if i >= len(STEPS):
         return
@@ -264,7 +268,7 @@ def run_steps(i=0):
     def go():
         fn()
         run_steps(i + 1)
-    QTimer.singleShot(delay, go)
+    QTimer.singleShot(int(delay * SLOWDOWN), go)
 
 
 qa.aboutToQuit.connect(finish)

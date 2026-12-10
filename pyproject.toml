@@ -13,7 +13,7 @@ dependencies = ["dnspython>=2.4", "requests>=2.31"]
 
 [project.optional-dependencies]
 gui = ["PySide6>=6.6"]
-dev = ["pytest"]
+dev = ["pytest", "ruff"]
 
 [project.scripts]
 recongraph-cli = "recongraph.cli:main"
@@ -26,3 +26,10 @@ include = ["recongraph*"]
 
 [tool.setuptools.package-data]
 "*" = ["*.html", "*.js", "*.css", "*.svg", "*.txt"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "W"]
+ignore = ["E501"]
