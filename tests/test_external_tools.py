@@ -77,3 +77,19 @@ def test_invalid_port_rejected(tmp_path, monkeypatch):
     monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
     with pytest.raises(ValueError):
         ext.import_ffuf(tmp_path / "report.json", "https://example.test:0")
+
+
+def test_gobuster_report(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    source = tmp_path / "report.txt"
+    source.write_text("/docs (Status: 200) [Size: 40]\n/docs (Status: 200)\n//other.test/path (Status: 200)\ninvalid\n")
+    result = ext.import_report("gobuster", source, "https://example.test")
+    assert len(result.children) == 1
+    assert result.children[0][0].props["external_source"] == "gobuster"
+    assert result.props["external_import"]["duplicates"] == 1
+    assert result.props["external_import"]["skipped"] == 2
+
+
+def test_unknown_adapter(tmp_path):
+    with pytest.raises(ValueError, match="Unsupported report format"):
+        ext.import_report("unknown", tmp_path / "report", "https://example.test")
