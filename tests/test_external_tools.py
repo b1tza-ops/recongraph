@@ -175,3 +175,48 @@ def test_rejects_nonregular_report_without_waiting(tmp_path, monkeypatch):
     os.mkfifo(path)
     with pytest.raises(ValueError, match="regular report file"):
         ext.import_ffuf(path, "https://example.test")
+
+
+def test_ffuf_bad_unicode_rows_do_not_break_exports(tmp_path, monkeypatch):
+    from recongraph import import_history
+    from recongraph.cli import main
+
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    monkeypatch.setattr(import_history, "HISTORY_PATH", tmp_path / "history.sqlite3")
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps({"results": [
+        {"url": "https://example.test/bad\ud800", "status": 200},
+        {"url": "https://example.test/raw\xa0space", "status": 200},
+        {"url": "https://example.test/café", "status": 200},
+    ]}), encoding="utf-8")
+    html, csv = tmp_path / "report.html", tmp_path / "report.csv"
+    main(["external", "import-ffuf", str(source), "--target", "https://example.test",
+          "-o", str(tmp_path / "graph.json"), "--report", str(html), "--csv", str(csv)])
+    assert all("café" in output.read_text(encoding="utf-8") for output in (html, csv))
+    assert import_history.recent()[0]["accepted"] == 1
+    assert import_history.recent()[0]["skipped"] == 2
+
+
+@pytest.mark.parametrize(("scope", "target", "equivalent", "invalid"), [
+    ("example.test", "https://example.test.", "https://example.test/docs", "https://example.test:/bad"),
+    ("::1", "http://[::1]", "http://[0:0:0:0:0:0:0:1]/docs", "http://[::1]unexpected/bad"),
+])
+def test_origin_and_scope_handle_equivalent_authorities(scope, target, equivalent, invalid, tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", scope)
+    report = tmp_path / "input.json"
+    report.write_text(json.dumps({"results": [
+        {"url": equivalent, "status": 200}, {"url": invalid, "status": 200},
+    ]}), encoding="utf-8")
+    result = ext.import_ffuf(report, target)
+    assert len(result.children) == 1
+    assert result.children[0][0].value.endswith("/docs")
+    assert result.props["external_import"]["skipped"] == 1
+
+
+def test_gobuster_keeps_observed_path_and_skips_authority_references(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    report = tmp_path / "input.txt"
+    report.write_text("/docs/../archive (Status: 301)\n//example.test/docs (Status: 200)\n", encoding="utf-8")
+    result = ext.import_gobuster(report, "https://example.test")
+    assert [entity.value for entity, _ in result.children] == ["https://example.test/docs/../archive"]
+    assert result.props["external_import"]["skipped"] == 1

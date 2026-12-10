@@ -110,3 +110,23 @@ def test_local_model_errors_and_terminal_output(fake_ollama, monkeypatch):
     monkeypatch.setattr(local_analysis, "MAX_RESPONSE_BYTES", 10)
     with pytest.raises(ValueError, match="size limit"):
         local_analysis.analyze(summary, "model:test")
+
+
+@pytest.mark.parametrize("stored_findings", ["broken JSON", "null"])
+def test_cli_assessment_handles_damaged_snapshot(tmp_path, monkeypatch, capsys, stored_findings):
+    import sqlite3
+    from contextlib import closing
+
+    from recongraph import import_history
+
+    graph = tmp_path / "graph.json"
+    graph.write_text('{"elements":{"nodes":[]}}', encoding="utf-8")
+    path = tmp_path / "history.sqlite3"
+    monkeypatch.setattr(import_history, "HISTORY_PATH", path)
+    import_history.record_assessment(assessment.summarize({}))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE assessments SET findings = ?", (stored_findings,))
+    main(["assessment", str(graph)])
+    result = json.loads(capsys.readouterr().out)
+    assert result["assessment"]["entities"] == 0
+    assert result["history_error"] == "Local assessment history unavailable"

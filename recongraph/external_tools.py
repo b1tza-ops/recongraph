@@ -6,14 +6,16 @@ import os
 import re
 import shutil
 import stat
+import unicodedata
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
+from ipaddress import IPv6Address
 from pathlib import Path
 from types import MappingProxyType
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from . import config
 from .model import Entity, TransformResult
@@ -50,7 +52,7 @@ def _ffuf_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[ReportRo
     return payload["results"]
 
 
-_GOBUSTER_LINE = re.compile(r"(/[^\s]*)\s+\(Status:\s*([0-9]{3})\)(?:\s+\[Size:\s*[0-9]+\])?")
+_GOBUSTER_LINE = re.compile(r"(/(?!/)[^\s]*)\s+\(Status:\s*([0-9]{3})\)(?:\s+\[Size:\s*[0-9]+\])?")
 
 
 def _gobuster_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[ReportRow]:
@@ -58,6 +60,8 @@ def _gobuster_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[Repo
         lines = raw.decode("utf-8").splitlines()
     except UnicodeError as ex:
         raise ValueError("Expected a UTF-8 Gobuster report") from ex
+    base = urlsplit(target)
+    prefix = f"{base.scheme}://{base.netloc}"
     rows: list[ReportRow] = []
     for index, line in enumerate(lines):
         if index % 128 == 0:
@@ -72,10 +76,7 @@ def _gobuster_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[Repo
         if match:
             reported_path, status = match.groups()
             if not any(char in reported_path for char in "?#\\"):
-                try:
-                    row = {"url": urljoin(target, reported_path), "status": int(status)}
-                except ValueError:
-                    pass  # malformed URL in an otherwise recognisable record
+                row = {"url": prefix + reported_path, "status": int(status)}
         rows.append(row)
     return rows
 
@@ -121,15 +122,28 @@ def _format(source: str) -> ReportFormat:
     return tool.report
 
 
+_AUTHORITY = re.compile(r"(?:\[[^\[\]]+\]|[^:\[\]]+)(?::[0-9]+)?")
+
+
 def _origin(value: str) -> tuple[str, str, int]:
-    if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) == 127 for c in value):
+    if not isinstance(value, str) or any(
+            char.isspace() or unicodedata.category(char) in ("Cc", "Cs") for char in value):
         raise ValueError("Invalid URL")
     u = urlsplit(value)
     if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or u.password is not None:
         raise ValueError("Expected HTTP(S) URL without credentials")
-    if u.port == 0 or any(char in value for char in "?#\\"):
-        raise ValueError("Query, fragment and backslash are not accepted")
-    return u.scheme, u.hostname.lower().rstrip("."), u.port or (443 if u.scheme == "https" else 80)
+    if not _AUTHORITY.fullmatch(u.netloc) or u.port == 0 or any(char in value for char in "?#\\"):
+        raise ValueError("Invalid authority, query, fragment or backslash in URL")
+    host = u.hostname.rstrip(".")
+    if not host:
+        raise ValueError("Expected a URL with a host")
+    if u.netloc.startswith("["):
+        host = IPv6Address(host).compressed
+    return u.scheme, host, u.port or (443 if u.scheme == "https" else 80)
+
+
+def _in_scope(url: str, canon: str, scope: list[str]) -> bool:
+    return config.in_scope("URL", url, scope) or (url != canon and config.in_scope("URL", canon, scope))
 
 
 def _read_report(path: str | Path) -> bytes:
@@ -154,24 +168,25 @@ def _normalise(rows, target, source, origin, scope, update):
     seen = {Entity("URL", target).id}
     update("Validating observations", 0, len(rows))
     for index, row in enumerate(rows, start=1):
+        entity = None
         if isinstance(row, dict):
             url, status = row.get("url"), row.get("status")
             try:
-                valid = (_origin(url) == origin and config.in_scope("URL", url, scope)
-                         and type(status) is int and 100 <= status <= 599)
+                if type(status) is int and 100 <= status <= 599 and _origin(url) == origin:
+                    candidate = Entity("URL", url)
+                    if _in_scope(url, candidate.value, scope):
+                        entity = candidate
             except (ValueError, TypeError):
-                valid = False
-        else:
-            valid = False
-        if not valid:
+                pass  # invalid observations do not abort the rest of the report
+        if entity is None:
             skipped += 1
         else:
-            identity = Entity("URL", url).id
+            identity = entity.id
             if identity in seen:
                 duplicates += 1
             else:
                 seen.add(identity)
-                result.add("URL", url, f"observed in {source.upper()} report",
+                result.add("URL", entity.value, f"observed in {source.upper()} report",
                            external_source=source, http_status=status, verification="unverified")
         if index % 128 == 0 or index == len(rows):
             update("Validating observations", index, len(rows))
@@ -194,7 +209,7 @@ def _import(source, read, target, scope, progress, cancelled):
 
     adapter = _format(source)
     origin = _origin(target)
-    if not scope or not config.in_scope("URL", target, scope):
+    if not scope or not _in_scope(target, Entity("URL", target).value, scope):
         raise ValueError("An explicit matching scope is required")
     update("Reading report")
     raw = read()

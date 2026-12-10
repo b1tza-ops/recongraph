@@ -316,7 +316,8 @@ setInterval(() => {                            // watchdog: never leave a node s
 /* ---------- undo ---------- */
 function snapshot() {
   dirty = true;
-  undoStack.push(cy.elements().jsons());
+  // Cytoscape's element JSON can share nested data with the live graph.
+  undoStack.push(structuredClone(cy.elements().jsons()));
   const cap = cy.elements().length > 3000 ? 8 : cy.elements().length > BIG ? 15 : 40;
   while (undoStack.length > cap) undoStack.shift();
 }
@@ -1141,6 +1142,11 @@ function onExternalDone(raw) {
   }
   snapshot();
   try {
+    const importedIds = new Set([result.root.id, ...result.children.map(child => child.entity.id)]);
+    const groups = new Set(allEntityData()
+      .filter(entry => entry.group && importedIds.has(entry.data.id))
+      .map(entry => entry.group));
+    groups.forEach(group => expandGroup(group, { quiet: true }));
     cy.batch(() => {
       const root = addEntity(result.root).node;
       for (const child of result.children) {

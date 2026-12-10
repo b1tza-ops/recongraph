@@ -103,7 +103,13 @@ def overview(limit=20, path=None):
         assessments = [dict(row) for row in db.execute(
             "SELECT * FROM assessments ORDER BY id DESC LIMIT ?", (limit,))]
         for snapshot in assessments:
-            snapshot["findings"] = json.loads(snapshot["findings"])
+            try:
+                findings = json.loads(snapshot["findings"])
+            except (ValueError, TypeError, RecursionError) as ex:
+                raise sqlite3.DataError("Invalid saved assessment findings") from ex
+            if not isinstance(findings, dict) or any(type(count) is not int for count in findings.values()):
+                raise sqlite3.DataError("Invalid saved assessment findings")
+            snapshot["findings"] = findings
         return {"by_tool": by_tool, "recent": _recent(db, limit), "assessments": assessments}
 
 

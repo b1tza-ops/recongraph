@@ -389,7 +389,16 @@ def s_external_open():
     with open(path, "w", encoding="utf-8") as handle:
         handle.write("/dashboard-lab (Status: 403) [Size: 40]\n")
     appmod.QFileDialog.getOpenFileName = staticmethod(lambda *args: (path, ""))
-    js("$('externalBtn').click(); $('externalTarget').value = 'https://acme.test'; null")
+    js("""(() => {
+      const parent = addEntity({type: 'URL', value: 'https://acme.test'}).node;
+      for (const slug of ['dashboard-lab', 'other-grouped']) {
+        const child = addEntity({type: 'URL', value: 'https://acme.test/' + slug, props: {notes: 'Preserve me'}}).node;
+        addEdge(parent.id(), child.id(), 'existing discovery');
+      }
+      collapseGroup(parent.id(), 'URL');
+      $('externalBtn').click();
+      $('externalTarget').value = 'https://acme.test';
+    })()""")
 
 
 @step(400)
@@ -403,6 +412,13 @@ def s_external_import():
 def s_external_cancel_setup():
     js_check("report import adds an unverified graph observation",
              "cy.getElementById('URL:https://acme.test/dashboard-lab').data('props').verification === 'unverified'")
+    js_check("import merges existing grouped entities and preserves their notes and links",
+             """(() => {
+               const id = 'URL:https://acme.test/dashboard-lab';
+               const matches = allEntityData().filter(entry => entry.data.id === id);
+               return matches.length === 1 && matches[0].data.props.notes === 'Preserve me' &&
+                 matches[0].node.incomers('edge').some(edge => edge.data('label') === 'existing discovery');
+             })()""")
     check("successful desktop import records history", len(import_history.recent()) == 1)
 
     def wait_for_cancel(*args, progress, cancelled):
@@ -453,6 +469,33 @@ def s_dashboard_saved():
              "$('dashboardStatus').textContent === 'Assessment snapshot saved.'")
     check("assessment snapshot persisted separately from report import", len(import_history.overview()["assessments"]) == 1
           and len(import_history.recent()) == 1)
+    js("$('dashboardCloseBtn').click(); undo(); null")
+
+
+@step(300)
+def s_external_undo():
+    js_check("undo restores the collapsed group from before the import",
+             """(() => {
+               const matches = allEntityData().filter(entry => entry.data.id === 'URL:https://acme.test/dashboard-lab');
+               return matches.length === 1 && !!matches[0].group && !matches[0].data.props.external_source;
+             })()""")
+
+
+@step(300)
+def s_damaged_history_open():
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(import_history.HISTORY_PATH)) as db, db:
+        db.execute("UPDATE assessments SET findings = 'null'")
+    js("$('dashboardBtn').click(); null")
+
+
+@step(500)
+def s_damaged_history_check():
+    js_check("damaged history leaves the current dashboard available",
+             "!$('dashboardContent').hidden && $('dashboardObservations').textContent === '0' && "
+             "$('dashboardHistoryStatus').textContent === 'Local assessment history unavailable'")
     js("$('dashboardCloseBtn').click(); null")
 
 
