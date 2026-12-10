@@ -31,3 +31,28 @@ def test_inventory_does_not_execute(monkeypatch):
     monkeypatch.setattr(ext.shutil, "which", lambda name: "/bin/ffuf" if name == "ffuf" else None)
     assert ext.installed_tools()["ffuf"]
     assert not ext.installed_tools()["gobuster"]
+
+
+def test_cli_import_roundtrip(tmp_path, monkeypatch):
+    from recongraph.cli import main
+    from recongraph.engine import Graph
+
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "example.test")
+    source = tmp_path / "input.json"
+    output = tmp_path / "graph.json"
+    source.write_text(json.dumps({"results": [
+        {"url": "https://example.test/docs", "status": 200},
+    ]}))
+    main(["external", "import-ffuf", str(source), "--target",
+          "https://example.test", "-o", str(output)])
+    graph = Graph.load(output)
+    assert "URL:https://example.test/docs" in graph.nodes
+    assert len(graph.edges) == 1
+
+
+def test_cli_inventory(monkeypatch, capsys):
+    from recongraph.cli import main
+
+    monkeypatch.setattr(ext.shutil, "which", lambda name: None)
+    main(["external", "inventory"])
+    assert json.loads(capsys.readouterr().out)["ffuf"] is False
