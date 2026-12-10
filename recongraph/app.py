@@ -57,6 +57,26 @@ class Bridge(QObject):
         (self.transformDone if ok else self.transformFailed).emit(payload)
 
     @Slot(result=str)
+    def externalInventory(self) -> str:
+        from .external_tools import installed_tools
+        return json.dumps(installed_tools())
+
+    @Slot(str, result=str)
+    def externalImport(self, target: str) -> str:
+        from .external_tools import import_ffuf
+        path, _ = QFileDialog.getOpenFileName(self.window, "Import FFUF report", "", "JSON (*.json)")
+        if not path:
+            return json.dumps({"cancelled": True})
+        try:
+            result = import_ffuf(path, target)
+            return json.dumps({"root": Entity("URL", target, result.props).to_dict(),
+                               "children": [{"entity": e.to_dict(), "label": label}
+                                            for e, label in result.children],
+                               "summary": result.props["external_import"]})
+        except (OSError, ValueError, TypeError) as ex:
+            return json.dumps({"error": str(ex)})
+
+    @Slot(result=str)
     def entityTypes(self) -> str:
         return json.dumps(ENTITY_TYPES)
 
