@@ -1049,10 +1049,20 @@ $("fitBtn").onclick = () => cy.fit(undefined, 40);
 $("deleteBtn").onclick = removeSelected;
 $("linkBtn").onclick = linkSelected;
 $("undoBtn").onclick = undo;
+function refreshExternalHistory() {
+  bridge.externalHistory((raw) => {
+    const result = JSON.parse(raw);
+    $("externalHistory").textContent = result.error || (result.rows.length
+      ? result.rows.map(r => r.imported_at + " · " + r.source + " · " + r.accepted
+        + " accepted / " + r.skipped + " skipped / " + r.duplicates + " duplicates").join("\n")
+      : "No recorded imports.");
+  });
+}
 $("externalBtn").onclick = () => {
   if (!bridge) return;
   $("externalStatus").textContent = "";
   $("externalDialog").showModal();
+  refreshExternalHistory();
   bridge.externalInventory((raw) => {
     $("externalInventory").textContent = Object.entries(JSON.parse(raw))
       .map(([name, available]) => name + ": " + (available ? "installed" : "not found")).join("\n");
@@ -1080,9 +1090,14 @@ $("externalImportBtn").onclick = () => {
       });
       layout();
       updateCounts();
-      const msg = result.summary.accepted + " observations imported; " + result.summary.skipped + " skipped.";
+      const msg = result.summary.accepted + " observations imported; " + result.summary.skipped + " skipped; " + result.summary.duplicates + " duplicates.";
       $("externalStatus").textContent = msg;
       log(msg, "ok");
+      bridge.recordExternalImport(JSON.stringify(result.summary), (raw) => {
+        const saved = JSON.parse(raw);
+        if (saved.error) log(saved.error, "warn");
+        refreshExternalHistory();
+      });
     } catch (e) {
       undo();
       $("externalStatus").textContent = "Import failed: " + e.message;
