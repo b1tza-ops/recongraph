@@ -234,9 +234,9 @@ def cmd_external_history(args):
 
 
 def cmd_external_import(args):
-    from .external_tools import apply_import, import_ffuf
+    from .external_tools import apply_import, import_report
     try:
-        result = import_ffuf(args.input, args.target)
+        result = import_report(args.source, args.input, args.target)
         graph = Graph.load(args.graph) if args.graph else Graph()
         apply_import(graph, args.target, result)
     except (ValueError, TypeError, KeyError) as ex:
@@ -312,14 +312,15 @@ def main(argv=None):
     history.add_argument("--limit", type=int, default=50)
     history.add_argument("--clear", action="store_true", help="delete local import history")
     history.set_defaults(func=cmd_external_history)
-    imp = ext.add_parser("import-ffuf", help="import an existing FFUF JSON report")
-    imp.add_argument("input", help="existing report file")
-    imp.add_argument("--target", required=True, help="explicit scoped HTTP(S) origin")
-    imp.add_argument("--graph", help="existing graph to merge into")
-    imp.add_argument("-o", "--output", required=True, help="save graph JSON")
-    imp.add_argument("--report", help="save HTML report")
-    imp.add_argument("--csv", help="save CSV of entities")
-    imp.set_defaults(func=cmd_external_import)
+    for source in ("ffuf", "gobuster"):
+        imp = ext.add_parser("import-" + source, help="import an existing " + source + " report")
+        imp.add_argument("input", help="existing report file")
+        imp.add_argument("--target", required=True, help="explicit scoped HTTP(S) origin")
+        imp.add_argument("--graph", help="existing graph to merge into")
+        imp.add_argument("-o", "--output", required=True, help="save graph JSON")
+        imp.add_argument("--report", help="save HTML report")
+        imp.add_argument("--csv", help="save CSV of entities")
+        imp.set_defaults(func=cmd_external_import, source=source)
 
     from . import plugins
     plugins.load_plugins()
