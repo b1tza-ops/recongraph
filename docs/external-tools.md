@@ -1,12 +1,12 @@
 # External tool integration foundation
 
-This first increment detects installed tools without launching them and imports existing FFUF JSON reports into ReconGraph's graph model. It does not execute scans, add a GUI tab, or modify existing transforms.
+This first increment detects installed tools without launching them and imports existing FFUF JSON reports into ReconGraph's graph model. It does not execute scans or modify existing transforms. The desktop toolbar includes an External tools dialog.
 
 The importer requires explicit matching scope, accepts only same-origin HTTP(S) observations, skips credential-bearing URLs and query strings, caps report size and result count, and marks observations unverified. An HTTP status is not proof of a vulnerability.
 
 Python API: recongraph.external_tools.installed_tools(), import_ffuf(path, target), and apply_import(graph, target, result).
 
-Use only reports from systems you own or are authorised to assess. Review imported data before sharing graph files. Future work includes a graphical import workflow, CLI integration, additional report formats and testing on supported platforms.
+Use only reports from systems you own or are authorised to assess. Review imported data before sharing graph files. Future work includes additional report formats and testing on supported platforms.
 
 
 ## Command line
@@ -17,3 +17,12 @@ recongraph-cli external import-ffuf existing-report.json --target https://exampl
 ```
 
 Configure an explicit authorised scope before importing. The resulting graph opens in the desktop application using its existing Open command. Optional `--graph` merges into an existing investigation; `--report` and `--csv` export the combined graph. No external tools are executed by these commands.
+
+## Desktop workflow
+
+1. Open **External tools** in the toolbar.
+2. Review local tool availability.
+3. Enter the authorised HTTP(S) origin and choose an existing FFUF JSON report.
+4. Review the accepted/skipped counts. Imported observations merge into the current graph and can be undone or exported normally.
+
+The dialog does not launch external binaries. The same scope and report validation rules as the CLI apply.
