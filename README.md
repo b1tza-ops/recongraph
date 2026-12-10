@@ -1,4 +1,4 @@
-# ReconGraph v0.8
+# ReconGraph v0.9
 
 [![CI](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml/badge.svg)](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
@@ -94,6 +94,14 @@ keys, connection strings with passwords, `DB_PASSWORD=...` and so on) are flagge
   usable credential. Open the file on GitHub to see the full match.
 - Placeholders (`changeme`, `${API_KEY}`) and references (`settings.DB_PASSWORD`, `getenv(...)`) are ignored.
 - GitHub allows about 10 code searches a minute, so one domain takes roughly 45 seconds.
+
+## Website screenshots
+
+Right-click a **URL** node → **📷 Take screenshot** (or the command palette) to render the page and store a
+thumbnail. The node turns into the thumbnail, the full preview shows in the Details panel, and screenshots appear
+in the HTML report. They're saved with the investigation, so a screenshot taken today still shows next week.
+
+Rendering uses an offscreen browser in the app, so it needs the desktop app (not the CLI) and a working display.
 
 ## Monitoring (in the app)
 

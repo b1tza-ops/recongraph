@@ -18,6 +18,8 @@ def graph_to_csv(graph: dict) -> str:
     for n in sorted(nodes, key=lambda x: (x["type"], x["value"])):
         p = dict(n.get("props") or {})
         notes = p.pop("notes", "")
+        if p.pop("screenshot", None):  # don't dump the base64 image into a CSV cell
+            p["screenshot"] = "(captured)"
         flags = "; ".join(str(x) for x in (p.get("takeover_risk"), *(p.get("vulns") or []),
                                          p.get("tls_error")) if x)
         w.writerow([n["type"], n["value"], notes, flags, " | ".join(links.get(n["id"], [])),

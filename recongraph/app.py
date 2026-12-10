@@ -35,6 +35,7 @@ class Bridge(QObject):
     listImported = Signal(str)
     compareLoaded = Signal(str)
     monitorsChanged = Signal(str)   # monitor list changed / a run finished
+    screenshotDone = Signal(str, str, str)   # url, dataUrl, error
     _finished = Signal(str, bool)  # internal: worker thread -> GUI thread
     _monitorResult = Signal(str, str)  # internal: scheduler thread -> GUI thread
 
@@ -47,6 +48,7 @@ class Bridge(QObject):
         self.monitors = monitor.MonitorManager(
             on_result=lambda mid, res: self._monitorResult.emit(mid, json.dumps(res, default=str)))
         self.monitors.start()
+        self._shots = []  # keep refs while in flight
 
     @Slot(str, bool)
     def _relay(self, payload: str, ok: bool):
@@ -145,6 +147,20 @@ class Bridge(QObject):
             print(f"[{name}] {ent.value}: {type(ex).__name__}: {ex}", file=sys.stderr)
             base["error"] = f"{type(ex).__name__}: {ex}"
             self._finished.emit(json.dumps(base), False)
+
+    # ---- website screenshots (must run on the GUI thread) ----
+    @Slot(str)
+    def screenshot(self, url: str):
+        from .screenshot import Shot
+        shot = Shot(self)
+        self._shots.append(shot)
+
+        def finished(u, data_url, error):
+            self.screenshotDone.emit(u, data_url, error)
+            if shot in self._shots:
+                self._shots.remove(shot)
+        shot.done.connect(finished)
+        shot.capture(url)
 
     # ---- monitoring ----
     @Slot(result=str)

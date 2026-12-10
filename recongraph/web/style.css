@@ -38,6 +38,7 @@ pre { white-space: pre-wrap; word-break: break-all; font-size: 11.5px; margin: 0
 #ctx div:hover { background: var(--accent); color: #fff; }
 #ctx hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 
+.dshot img { width: 100%; border: 1px solid var(--line); border-radius: 5px; display: block; margin: 4px 0 2px; }
 textarea { width: 100%; background: #0c0f14; color: var(--text); border: 1px solid var(--line);
   border-radius: 5px; padding: 6px 8px; font: inherit; resize: vertical; }
 .tbtn.nokey { opacity: .55; }

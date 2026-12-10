@@ -88,6 +88,9 @@ th{{background:#f1f5f9}} img{{max-width:100%;border:1px solid #e2e8f0;border-rad
             p = n.get("props") or {}
             det = "<br>".join(f"<b>{escape(k)}</b>: {escape(_fmt(p[k]))[:400]}"
                               for k in HIGHLIGHT_KEYS if p.get(k) not in (None, "", []))
+            shot = p.get("screenshot")
+            if shot and shot.startswith("data:image"):
+                det = f'<img src="{escape(shot)}" style="max-width:240px;max-height:150px">' + ("<br>" + det if det else "")
             lk = "<br>".join(escape(x) for x in links[n["id"]][:15])
             out.append(f"<tr><td><code>{escape(n['value'])}</code></td><td>{det}</td><td>{lk}</td></tr>")
         out.append("</table>")

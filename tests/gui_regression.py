@@ -73,6 +73,13 @@ qa = QApplication(sys.argv)
 w = appmod.MainWindow()
 w.show()
 page = w.view.page()
+
+# fake the screenshotter so the test doesn't hit the network / render a real page
+_TINY_JPEG = ("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAP//////////////////"
+              "////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QA"
+              "FBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
+w.bridge.screenshot = lambda url: w.bridge.screenshotDone.emit(url, _TINY_JPEG, "")
+
 STEPS = []
 
 
@@ -211,6 +218,20 @@ def s_github_check():
              " return f.nonempty() && r.nonempty() && f.data('flag') && f.edgesTo(r).length === 1 &&"
              " cy.getElementById('Domain:acme.test').edgesTo(r).length === 0 &&"
              " !JSON.stringify(f.data('props')).includes('Sup3rS3cret'); })()")
+
+
+@step(300)
+def s_screenshot():
+    js("addMany('https://acme.test/').then(() => { cy.nodes().unselect(); "
+       "cy.getElementById('URL:https://acme.test').select(); takeScreenshot(cy.getElementById('URL:https://acme.test')); }); null")
+
+
+@step(800)
+def s_screenshot_check():
+    js_check("screenshot stored on node and shown in panel",
+             "(() => { const n = cy.getElementById('URL:https://acme.test');"
+             " return !!n.data('shot') && n.data('props').screenshot && !$('dShot').hidden; })()")
+    js_check("screenshot excluded from properties JSON", "!$('dProps').innerText.includes('data:image')")
 
 
 @step(400)

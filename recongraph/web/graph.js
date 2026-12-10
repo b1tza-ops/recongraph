@@ -37,6 +37,9 @@ const cy = cytoscape({
         "text-valign": "bottom", "text-margin-y": 5, "text-wrap": "ellipsis", "text-max-width": 160,
         "width": 30, "height": 30, "border-width": 2, "border-color": "#0f1218",
         "min-zoomed-font-size": 7 } },
+    { selector: "node[shot]", style: {    // URL node with a screenshot: show it as a larger thumbnail
+        "background-image": "data(shot)", "background-fit": "cover", "background-image-opacity": 1,
+        "shape": "round-rectangle", "width": 90, "height": 60 } },
     { selector: "node[?flag]", style: { "border-color": "#ef4444", "border-width": 4 } },
     { selector: "node[?hasNotes]", style: { "underlay-color": "#facc15", "underlay-opacity": 0.25, "underlay-padding": 6 } },
     { selector: "node:selected", style: { "border-color": "#fff", "border-width": 3 } },
@@ -88,6 +91,27 @@ function setProps(node, props) {
   node.data("props", props);
   node.data("flag", isFlagged(props));
   node.data("hasNotes", !!(props.notes && props.notes.trim()));
+  if (props.screenshot) node.data("shot", props.screenshot);  // show saved screenshots on reload
+}
+
+let shotQueue = [];
+function takeScreenshot(node) {
+  shotQueue.push(node.id());
+  node.addClass("busy");
+  log(`Screenshot → ${node.data("value")}`);
+  bridge.screenshot(node.data("value"));
+}
+function onScreenshot(url, dataUrl, error) {
+  const node = cy.nodes().filter((n) => n.data("value") === url && shotQueue.includes(n.id())).first();
+  shotQueue = shotQueue.filter((id) => !node.nonempty() || id !== node.id());
+  if (node.empty()) return;
+  node.removeClass("busy");
+  if (error || !dataUrl) { log(`Screenshot failed for ${url}: ${error || "no image"}`, "err"); return; }
+  snapshot();
+  setProps(node, Object.assign({}, node.data("props"), { screenshot: dataUrl }));
+  node.data("shot", dataUrl);
+  log(`Screenshot captured for ${url}`, "ok");
+  if (node.selected()) showDetails();
 }
 
 function addEntity(ent, near) {
@@ -375,8 +399,11 @@ async function showDetails() {
   $("empty").hidden = true; $("details").hidden = false;
   $("dType").textContent = type + (sel.length > 1 ? `  ·  ${sel.length} selected` : "");
   $("dValue").textContent = n.data("value");
-  const { notes, ...rest } = n.data("props") || {};
+  const { notes, screenshot, ...rest } = n.data("props") || {};
   $("dProps").textContent = JSON.stringify(rest, null, 2);
+  $("dShot").innerHTML = screenshot
+    ? `<img src="${screenshot}" alt="screenshot of ${n.data("value")}">` : "";
+  $("dShot").hidden = !screenshot;
   $("dNotes").value = notes || "";
   $("dNotes").dataset.node = n.id();
   const ts = await transformsFor(type);
@@ -614,6 +641,8 @@ async function buildCommands() {
     });
   }
   if (sel.length === 2) cmds.push({ label: "Show path between selected", run: showPath });
+  if (types.includes("URL")) cmds.push({ label: "📷 Take screenshot of selected URL(s)",
+    run: () => sel.filter((n) => n.data("type") === "URL").forEach(takeScreenshot) });
   if (sel.length) cmds.push({ label: "Select neighbours of selection", run: () => sel.closedNeighborhood().select() });
   [...new Set(cy.nodes().map((n) => n.data("type")))].forEach((t) =>
     cmds.push({ label: `Select all ${t}`, run: () => { cy.nodes().unselect(); cy.nodes(`[type = '${t}']`).select(); } }));
@@ -677,6 +706,8 @@ cy.on("cxttap", "node", async (evt) => {
   if (MACHINES[type]) ctx.appendChild(document.createElement("hr"));
   ts.forEach((t) => item((t.needsKey ? "🔑 " : "") + t.name, (e) => runOnSelection(t.name, type, e.shiftKey)));
   if (ts.length) { item("▶ Run all free transforms", () => runAll(n)); ctx.appendChild(document.createElement("hr")); }
+  if (type === "URL") item("📷 Take screenshot", () =>
+    cy.nodes(":selected").filter((x) => x.data("type") === "URL").forEach(takeScreenshot));
   item("Copy value", () => navigator.clipboard.writeText(n.data("value")));
   item("Select neighbours", () => n.closedNeighborhood().select());
   if (cy.nodes(":selected").length === 2) item("Show path between the 2 selected", showPath);
@@ -901,6 +932,7 @@ if (typeof QWebChannel === "undefined") {
     bridge.listImported.connect((text) => addMany(text, "Auto"));
     bridge.compareLoaded.connect(onCompare);
     bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });
+    bridge.screenshotDone.connect(onScreenshot);
     bridge.machineSpecs((sp) => buildMachines(JSON.parse(sp)));
     bridge.pluginStatus((s) => {
       const p = JSON.parse(s);
