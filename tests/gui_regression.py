@@ -123,13 +123,17 @@ def s_security():
              "cy.nodes('[?flag]').map(n => n.data('value')).sort().join(',')",
              lambda v: v == "acme.test,s3.acme.test")
     js_check("flagged nodes get selected after the machine", "cy.nodes(':selected').length === 2")
-    js("window._snapshot = graphJson(); addMany('stop.test').then(() => { cy.nodes().unselect(); "
+    # capture the progress counter as soon as it appears, so the check doesn't race the faked work
+    js("window._during = ''; window._stopShown = false;"
+       "window._mon = setInterval(() => { const c = $('counts').innerText;"
+       "  if (/\\d+\\/\\d+ done/.test(c)) { window._during = c; window._stopShown = !$('stopBtn').hidden; } }, 30);"
+       "window._snapshot = graphJson(); addMany('stop.test').then(() => { cy.nodes().unselect(); "
        "cy.getElementById('Domain:stop.test').select(); runMachine(MACHINES.Domain[0][1], 'Domain'); }); null")
 
 
 @step(700)
 def s_stop():
-    js("window._during = $('counts').innerText; window._stopShown = !$('stopBtn').hidden; stopAll(); null")
+    js("clearInterval(window._mon); stopAll(); null")
 
 
 @step(1500)
