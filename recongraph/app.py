@@ -76,21 +76,24 @@ class Bridge(QObject):
         from . import import_history
         try:
             summary = json.loads(payload)
-            if summary.get("source") != "ffuf":
+            if summary.get("source") not in ("ffuf", "gobuster"):
                 raise ValueError("Unsupported source")
             import_history.record(summary)
             return json.dumps({"ok": True})
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             return json.dumps({"error": "Unable to record import history"})
 
-    @Slot(str, result=str)
-    def externalImport(self, target: str) -> str:
-        from .external_tools import import_ffuf
-        path, _ = QFileDialog.getOpenFileName(self.window, "Import FFUF report", "", "JSON (*.json)")
+    @Slot(str, str, result=str)
+    def externalImport(self, target: str, source: str) -> str:
+        from .external_tools import import_report
+        if source not in ("ffuf", "gobuster"):
+            return json.dumps({"error": "Unsupported report format"})
+        file_filter = "JSON (*.json)" if source == "ffuf" else "Text (*.txt);;All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self.window, "Import report", "", file_filter)
         if not path:
             return json.dumps({"cancelled": True})
         try:
-            result = import_ffuf(path, target)
+            result = import_report(source, path, target)
             return json.dumps({"root": Entity("URL", target, result.props).to_dict(),
                                "children": [{"entity": e.to_dict(), "label": label}
                                             for e, label in result.children],
