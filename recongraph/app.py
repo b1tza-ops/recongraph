@@ -61,6 +61,28 @@ class Bridge(QObject):
         from .external_tools import installed_tools
         return json.dumps(installed_tools())
 
+    @Slot(result=str)
+    def externalHistory(self) -> str:
+        import sqlite3
+        from . import import_history
+        try:
+            return json.dumps({"rows": import_history.recent(20)})
+        except (OSError, sqlite3.Error):
+            return json.dumps({"error": "Local import history unavailable"})
+
+    @Slot(str, result=str)
+    def recordExternalImport(self, payload: str) -> str:
+        import sqlite3
+        from . import import_history
+        try:
+            summary = json.loads(payload)
+            if summary.get("source") != "ffuf":
+                raise ValueError("Unsupported source")
+            import_history.record(summary)
+            return json.dumps({"ok": True})
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+            return json.dumps({"error": "Unable to record import history"})
+
     @Slot(str, result=str)
     def externalImport(self, target: str) -> str:
         from .external_tools import import_ffuf
