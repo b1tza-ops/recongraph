@@ -19,6 +19,8 @@ def _fmt(v) -> str:
 
 
 def build(graph: dict, png_data_url: str = "") -> str:
+    from .engine import flatten
+    graph = flatten(graph)  # include entities hidden inside collapsed "+N" groups
     nodes = [e["data"] for e in graph.get("elements", {}).get("nodes", [])]
     edges = [e["data"] for e in graph.get("elements", {}).get("edges", [])]
     by_id = {n["id"]: n for n in nodes}

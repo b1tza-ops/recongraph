@@ -5,7 +5,7 @@ import dns.resolver
 import dns.exception
 
 from ..model import Entity, TransformResult, transform
-from .common import get_json, is_domain
+from .common import NetworkError, get_json, is_domain
 
 _resolver = dns.resolver.Resolver()
 _resolver.lifetime = 8
@@ -83,11 +83,17 @@ def to_subdomains(e: Entity) -> TransformResult:
     r = TransformResult()
     try:
         rows = get_json("https://crt.sh/", params={"q": f"%.{e.value}", "output": "json"}, timeout=60)
+        if not isinstance(rows, list):
+            raise NetworkError("crt.sh returned an unexpected response")
         subs, r.props["subdomain_source"] = parse_crtsh(rows, e.value), "crt.sh"
-    except Exception:  # crt.sh is frequently overloaded (502/503/timeouts) -> CertSpotter
-        rows = get_json("https://api.certspotter.com/v1/issuances", params={
-            "domain": e.value, "include_subdomains": "true", "expand": "dns_names"})
-        subs = parse_crtsh([{"name_value": "\n".join(x.get("dns_names", []))} for x in rows], e.value)
+    except NetworkError as first:  # crt.sh is frequently overloaded (502/503/timeouts) -> CertSpotter
+        try:
+            rows = get_json("https://api.certspotter.com/v1/issuances", params={
+                "domain": e.value, "include_subdomains": "true", "expand": "dns_names"})
+        except NetworkError as second:
+            raise NetworkError(f"both certificate-log sources failed — crt.sh: {first}; CertSpotter: {second}") from None
+        subs = parse_crtsh([{"name_value": "\n".join(x.get("dns_names", []))} for x in rows if isinstance(x, dict)],
+                           e.value)
         r.props["subdomain_source"] = "certspotter (crt.sh unavailable)"
     for s in subs:
         r.add("Domain", s, "subdomain")

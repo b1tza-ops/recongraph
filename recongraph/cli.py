@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from . import __version__, report
 from .engine import MACHINE_SPECS, MACHINES, Engine, Graph, diff, flag_reasons, is_flagged
-from .model import ENTITY_TYPES, REGISTRY, Entity, guess_type, run_transform, transforms_for
+from .model import ENTITY_TYPES, REGISTRY, Entity, guess_type, invalid_reason, run_transform, transforms_for
 
 TTY = sys.stdout.isatty()
 
@@ -48,8 +49,17 @@ def scan(targets: list[str], machines: list[str] | None, use_cache: bool, quiet:
         if not quiet:
             print(c("  ✗ " + msg, "red") if level == "error" else c("  · " + msg, "grey"), file=sys.stderr)
     eng = Engine(graph, use_cache=use_cache, on_event=ev)
+    valid = [t for t in targets if not invalid_reason(guess_type(t), Entity(guess_type(t), t).value)]
+    if not valid:
+        for t in targets:
+            print(c(f"  {t!r}: {invalid_reason(guess_type(t), Entity(guess_type(t), t).value)}", "yellow"), file=sys.stderr)
+        sys.exit("recongraph-cli: no valid targets to scan")
     for t in targets:
         etype = guess_type(t)
+        why = invalid_reason(etype, Entity(etype, t).value)
+        if why:
+            print(c(f"  skipping {t!r}: {why}", "yellow"), file=sys.stderr)
+            continue
         nid = eng.g.add(etype, t)
         value = eng.g.nodes[nid]["value"]
         for m in machines or default_machines(etype):
@@ -147,6 +157,9 @@ def cmd_scan(args):
 def cmd_monitor(args):
     confirm_active(args.machine, args.yes)
     state = Path(args.state).expanduser()
+    state.parent.mkdir(parents=True, exist_ok=True)  # fail now, not after a long scan
+    if not os.access(state.parent, os.W_OK):
+        raise PermissionError(13, "Permission denied", str(state.parent))
     old = Graph.load(state) if state.exists() else None
     eng = scan(read_targets(args), args.machine or ["footprint", "security"], use_cache=False, quiet=args.quiet)
     changed = False
@@ -199,7 +212,10 @@ def cmd_run(args):
     etype = args.type or guess_type(args.target)
     if (etype, args.transform) not in REGISTRY:
         sys.exit(f"No transform '{args.transform}' for {etype}. Try: recongraph-cli transforms {etype}")
-    res = run_transform(args.transform, Entity(etype, args.target))
+    try:
+        res = run_transform(args.transform, Entity(etype, args.target))
+    except (RuntimeError, ValueError, KeyError) as ex:  # network errors, out of scope, missing API key…
+        sys.exit(f"recongraph-cli: {args.transform} failed: {ex}")
     print(json.dumps({"props": res.props, "results": [
         {"type": e.type, "value": e.value, "link": lbl, "props": e.props} for e, lbl in res.children]},
         indent=2, default=str))
@@ -265,6 +281,16 @@ def main(argv=None):
         args.func(args)
     except KeyboardInterrupt:
         sys.exit(130)
+    except FileNotFoundError as ex:
+        sys.exit(f"recongraph-cli: file not found: {ex.filename}")
+    except PermissionError as ex:
+        sys.exit(f"recongraph-cli: permission denied: {ex.filename}")
+    except IsADirectoryError as ex:
+        sys.exit(f"recongraph-cli: expected a file but got a folder: {ex.filename}")
+    except OSError as ex:
+        sys.exit(f"recongraph-cli: {ex.strerror or ex}: {getattr(ex, 'filename', '') or ''}")
+    except json.JSONDecodeError as ex:
+        sys.exit(f"recongraph-cli: that file isn't valid JSON ({ex.msg}, line {ex.lineno})")
 
 
 if __name__ == "__main__":

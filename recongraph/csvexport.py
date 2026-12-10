@@ -5,6 +5,8 @@ import json
 
 
 def graph_to_csv(graph: dict) -> str:
+    from .engine import flatten
+    graph = flatten(graph)  # include entities hidden inside collapsed "+N" groups
     nodes = [n["data"] for n in graph.get("elements", {}).get("nodes", [])]
     edges = [e["data"] for e in graph.get("elements", {}).get("edges", [])]
     by_id = {n["id"]: n["value"] for n in nodes}
@@ -18,6 +20,7 @@ def graph_to_csv(graph: dict) -> str:
     for n in sorted(nodes, key=lambda x: (x["type"], x["value"])):
         p = dict(n.get("props") or {})
         notes = p.pop("notes", "")
+        p.pop("screenshot", None)  # ~40 KB of base64 image, useless in a spreadsheet cell
         if p.pop("screenshot", None):  # don't dump the base64 image into a CSV cell
             p["screenshot"] = "(captured)"
         flags = "; ".join(str(x) for x in (p.get("takeover_risk"), *(p.get("vulns") or []),

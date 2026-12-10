@@ -104,6 +104,11 @@ function setProps(node, props) {
   if (props.screenshot) node.data("shot", props.screenshot);  // show saved screenshots on reload
 }
 
+// text of a node's properties for searching — without the screenshot's base64, which matches anything
+function searchableProps(n) {
+  const { screenshot, ...rest } = n.data("props") || {};
+  return JSON.stringify(rest).toLowerCase();
+}
 let shotQueue = [];
 function takeScreenshot(node) {
   shotQueue.push(node.id());
@@ -200,9 +205,26 @@ let groupSeq = 0;
 function leafChildrenByType(parentId, type) {
   const p = cy.getElementById(parentId);
   if (p.empty()) return cy.collection();
-  return p.outgoers("node").filter((n) =>
-    n.data("type") === type && !n.data("group") && n.outgoers("node").length === 0 && n.indegree() === 1);
+  // flagged nodes are never hidden in a group: a finding must stay visible
+  return p.outgoers("node").filter((n) => n.data("type") === type && !n.data("group") && !n.data("flag") &&
+    n.outgoers("node").length === 0 && n.indegree() === 1);
 }
+// every entity's data, including the ones folded inside "+N" groups (for search, lists, compare)
+function allEntityData() {
+  const out = [];
+  cy.nodes().forEach((n) => {
+    if (n.data("group")) (n.data("members") || []).forEach((m) => out.push({ data: m.node.data, group: n }));
+    else out.push({ data: n.data(), node: n });
+  });
+  return out;
+}
+// unpack groups under `parent` whose type is `type` (or any type), quietly — used by machines
+function expandGroupsUnder(parent, type) {
+  parent.outgoers("node[?group]").forEach((g) => {
+    if (!type || g.data("gtype") === type) expandGroup(g, { quiet: true });
+  });
+}
+let machinesRunning = 0;  // auto-grouping waits until no machine is running
 function collapseGroup(parentId, type) {
   const members = leafChildrenByType(parentId, type);
   if (members.length < 2) return null;
@@ -222,9 +244,9 @@ function collapseGroup(parentId, type) {
   updateCounts();
   return g;
 }
-function expandGroup(g) {
+function expandGroup(g, { quiet = false } = {}) {
   if (!g.data("group")) return;
-  snapshot();
+  if (!quiet) snapshot();
   const parent = cy.getElementById(g.data("gparent"));
   const restored = [];
   cy.batch(() => {
@@ -237,13 +259,17 @@ function expandGroup(g) {
     }));
   });
   g.remove();
-  cy.collection(restored).forEach((n) => setProps(n, n.data("props") || {}));
+  cy.collection(restored).forEach((n) => {
+    setProps(n, n.data("props") || {});
+    if (!n.data("icon")) n.data("icon", ICONS[n.data("type")] || null);  // icons aren't saved; re-derive
+  });
   if (parent.nonempty()) fanOut(parent, cy.collection(restored));
-  log(`Expanded ${restored.length} ${g.data("gtype")} nodes`, "ok");
+  if (!quiet) log(`Expanded ${restored.length} ${g.data("gtype")} nodes`, "ok");
   updateCounts();
 }
 function maybeAutoGroup(parentId, freshNodes) {
   // after a fan-out, if one type now exceeds the threshold, collapse it automatically
+  if (machinesRunning > 0) return;  // a machine is about to work on these nodes; group when it's done
   const byType = {};
   freshNodes.forEach((n) => { byType[n.data("type")] = (byType[n.data("type")] || 0) + 1; });
   Object.keys(byType).forEach((type) => {
@@ -309,7 +335,6 @@ function removeSelected() {
 }
 
 /* ---------- transforms ---------- */
-const tCache = {};
 function transformsFor(type) {
   return new Promise((res) => bridge.listTransforms(type, (s) => res(JSON.parse(s))));
 }
@@ -421,6 +446,8 @@ function buildMachines(data) {
 }
 function selectNodes(sel, root, named) {
   if (sel === "root") return [root];
+  (sel.from || ["root"]).forEach((src) =>      // groups hide nodes; machines must see them
+    (src === "root" ? [root] : named[src] || []).forEach((n) => { if (!n.removed()) expandGroupsUnder(n, sel.type); }));
   const base = root.data("value").toLowerCase();
   const out = [], seen = new Set();
   (sel.from || ["root"]).forEach((src) => {
@@ -436,6 +463,17 @@ function selectNodes(sel, root, named) {
   return out.slice(0, sel.limit || 10000);
 }
 async function runSpec(name, root) {
+  machinesRunning++;
+  try { await runSpecInner(name, root); } finally {
+    machinesRunning--;
+    if (!machinesRunning && !root.removed()) regroupUnder(root);
+  }
+}
+function regroupUnder(root) {
+  const types = new Set(root.outgoers("node[!group]").map((n) => n.data("type")));
+  types.forEach((t) => { if (leafChildrenByType(root.id(), t).length > GROUP_THRESHOLD) collapseGroup(root.id(), t); });
+}
+async function runSpecInner(name, root) {
   const spec = MACHINE_SPECS[name], gen = stopGen;
   const before = new Set(cy.nodes().map((n) => n.id()));
   const flaggedBefore = new Set(cy.nodes("[?flag]").map((n) => n.id()));
@@ -532,11 +570,33 @@ $("tabDetails").onclick = () => setTab("details");
 $("tabList").onclick = () => setTab("list");
 $("tabMon").onclick = () => setTab("mon");
 
+// Parses + validates a saved graph. Returns null (and logs why) if it isn't one, without touching the graph.
+function parseGraphFile(s, what = "file") {
+  let g;
+  try { g = JSON.parse(s); } catch (e) { log(`Can't open ${what}: it isn't valid JSON (${e.message})`, "err"); return null; }
+  const els = g && g.elements;
+  const ok = els && typeof els === "object" && Array.isArray(els.nodes || []) && Array.isArray(els.edges || []) &&
+    (els.nodes || []).every((n) => n && n.data && n.data.id && n.data.type);
+  if (!ok) { log(`Can't open ${what}: it isn't a ReconGraph investigation`, "err"); return null; }
+  els.nodes = els.nodes || []; els.edges = els.edges || [];
+  // drop edges pointing at nodes that don't exist (hand-edited / truncated files) instead of failing to load
+  const ids = new Set(els.nodes.map((n) => n.data.id));
+  const before = els.edges.length;
+  els.edges = els.edges.filter((e) => e && e.data && ids.has(e.data.source) && ids.has(e.data.target));
+  if (els.edges.length < before) log(`Ignored ${before - els.edges.length} broken link(s) in ${what}`, "warn");
+  return g;
+}
 function loadGraphText(s) {
-  const g = JSON.parse(s);
+  const g = parseGraphFile(s);
+  if (!g) return;
   snapshot();
   cy.elements().remove();
-  cy.add(g.elements);
+  try {
+    cy.add(g.elements);
+  } catch (e) {               // should not happen after validation, but never leave the user with nothing
+    undo();
+    return log(`Can't open file: ${e.message} — your graph was left as it was`, "err");
+  }
   cy.nodes().removeClass("busy").forEach((n) => {
     setProps(n, n.data("props") || {});
     if (!n.data("group") && !n.data("icon")) n.data("icon", ICONS[n.data("type")] || null);
@@ -631,7 +691,10 @@ $("saveMon").onclick = async () => {
   if (activeChosen && !confirm("This monitor includes an ACTIVE machine that sends traffic to the targets on every run. " +
       "Only schedule this for systems you own or are authorised to test. Continue?")) return;
   // resolve each line to {type, value} via Python
-  const ents = await new Promise((res) => bridge.prepareEntities(targetLines.join("\n"), "Auto", (s) => res(JSON.parse(s))));
+  const { entities: ents, skipped } = await new Promise((res) =>
+    bridge.prepareEntities(targetLines.join("\n"), "Auto", (s) => res(JSON.parse(s))));
+  if (skipped.length && !confirm(`These targets aren't valid and will be left out:\n\n${skipped.join("\n")}\n\nContinue?`)) return;
+  if (!ents.length) return alert("No valid targets.");
   const targets = ents.map((e) => ({ type: e.type, value: e.value }));
   bridge.createMonitor(JSON.stringify({ name: $("monName").value.trim(), targets, machines,
     interval: parseInt($("monInterval").value, 10) }));
@@ -643,28 +706,37 @@ let listTimer = null;
 function scheduleList() { if (!$("listView").hidden) { clearTimeout(listTimer); listTimer = setTimeout(renderList, 250); } }
 function renderList() {
   const sel = $("listType"), cur = sel.value;
-  const types = [...new Set(cy.nodes("[!group]").map((n) => n.data("type")))].sort();
+  const all = allEntityData();                      // includes members folded inside "+N" groups
+  const types = [...new Set(all.map((e) => e.data.type))].sort();
   sel.innerHTML = '<option value="">All types</option>' + types.map((t) =>
     `<option>${t}</option>`).join("");
   sel.value = types.includes(cur) ? cur : "";
   const q = $("listFilter").value.trim().toLowerCase(), onlyFlag = $("listFlagged").checked,
         onlyNew = $("listNew").checked;
-  const rows = cy.nodes("[!group]").filter((n) => (!sel.value || n.data("type") === sel.value) &&
-    (!onlyFlag || n.data("flag")) && (!onlyNew || n.hasClass("new")) &&
-    (!q || n.data("value").toLowerCase().includes(q) || JSON.stringify(n.data("props") || {}).toLowerCase().includes(q)))
-    .sort((a, b) => (b.data("flag") - a.data("flag")) || a.data("type").localeCompare(b.data("type")) ||
-                    a.data("value").localeCompare(b.data("value")));
+  const propsText = (d) => { const { screenshot, ...rest } = d.props || {}; return JSON.stringify(rest).toLowerCase(); };
+  const rows = all.filter((e) => (!sel.value || e.data.type === sel.value) &&
+    (!onlyFlag || e.data.flag) && (!onlyNew || (e.node ? e.node.hasClass("new") : e.group.hasClass("new"))) &&
+    (!q || (e.data.value || "").toLowerCase().includes(q) || propsText(e.data).includes(q)))
+    .sort((a, b) => (!!b.data.flag - !!a.data.flag) || a.data.type.localeCompare(b.data.type) ||
+                    (a.data.value || "").localeCompare(b.data.value || ""));
   const body = $("listBody"); body.innerHTML = "";
-  rows.slice(0, 500).forEach((n) => {
+  rows.slice(0, 500).forEach((e) => {
     const d = document.createElement("div");
-    d.className = "li" + (n.data("flag") ? " flag" : "");
+    d.className = "li" + (e.data.flag ? " flag" : "");
     d.innerHTML = '<span class="dot"></span><span class="v"></span><span class="d"></span>';
-    d.querySelector(".dot").style.background = (STYLE[n.data("type")] || {}).color || "#94a3b8";
-    d.querySelector(".v").textContent = n.data("value");
-    d.querySelector(".d").textContent = `${n.data("type")} · ${n.degree()}`;
-    d.title = "Click: select & centre · Double-click: open details";
-    d.onclick = (e) => { if (!e.ctrlKey && !e.metaKey) cy.nodes().unselect(); n.select();
-      cy.animate({ center: { eles: n } }, { duration: 250 }); };
+    d.querySelector(".dot").style.background = (STYLE[e.data.type] || {}).color || "#94a3b8";
+    d.querySelector(".v").textContent = e.data.value;
+    d.querySelector(".d").textContent = e.node ? `${e.data.type} · ${e.node.degree()}` : `${e.data.type} · in group`;
+    d.title = e.node ? "Click: select & centre · Double-click: open details"
+                     : "In a collapsed group — click to expand the group and select it";
+    d.onclick = (ev) => {
+      if (!e.node && e.group && !e.group.removed()) expandGroup(e.group);   // unfold its group first
+      const n = cy.getElementById(e.data.id);
+      if (n.empty()) return;
+      if (!ev.ctrlKey && !ev.metaKey) cy.nodes().unselect();
+      n.select();
+      cy.animate({ center: { eles: n } }, { duration: 250 });
+    };
     d.ondblclick = () => setTab(false);
     body.appendChild(d);
   });
@@ -676,17 +748,26 @@ $("listFilter").addEventListener("input", renderList);
 cy.on("add remove data", scheduleList);
 
 /* ---------- compare with saved investigation ---------- */
-let compareInfo = null;
 function onCompare(payload) {
-  const { name, graph } = JSON.parse(payload);
-  const old = new Map((graph.elements.nodes || []).map((n) => [n.data.id, n.data]));
+  const { name, graph: raw } = JSON.parse(payload);
+  const graph = parseGraphFile(JSON.stringify(raw), name);
+  if (!graph) return;
+  const old = new Map();
+  (graph.elements.nodes || []).forEach((n) => {          // unpack groups in the old save
+    if (n.data.group) (n.data.members || []).forEach((m) => old.set(m.node.data.id, m.node.data));
+    else old.set(n.data.id, n.data);
+  });
+  const now = new Map(allEntityData().map((e) => [e.data.id, e]));
   cy.nodes().removeClass("new");
-  const added = cy.nodes().filter((n) => !old.has(n.id()));
-  const removed = [...old.values()].filter((d) => cy.getElementById(d.id).empty());
-  const newFlags = cy.nodes().filter((n) => n.data("flag") && old.has(n.id()) && !isFlagged(old.get(n.id()).props || {}));
+  const addedIds = [...now.keys()].filter((id) => !old.has(id));
+  const added = cy.nodes("[!group]").filter((n) => !old.has(n.id()));
+  cy.nodes("[?group]").forEach((g) => {                // a group with new members glows too
+    if ((g.data("members") || []).some((m) => !old.has(m.node.data.id))) g.addClass("new");
+  });
+  const removed = [...old.values()].filter((d) => !now.has(d.id));
+  const newFlags = cy.nodes("[!group]").filter((n) => n.data("flag") && old.has(n.id()) && !isFlagged(old.get(n.id()).props || {}));
   added.addClass("new");
-  compareInfo = { name, added: added.length, removed };
-  log(`Compared with ${name}: ${added.length} new, ${removed.length} gone, ${newFlags.length} newly flagged`,
+  log(`Compared with ${name}: ${addedIds.length} new, ${removed.length} gone, ${newFlags.length} newly flagged`,
       added.length || newFlags.length ? "warn" : "ok");
   const byType = {};
   added.forEach((n) => { byType[n.data("type")] = (byType[n.data("type")] || 0) + 1; });
@@ -697,7 +778,7 @@ function onCompare(payload) {
   $("listNew").parentElement.hidden = false;
   scheduleList();
 }
-function clearCompare() { cy.nodes().removeClass("new"); compareInfo = null; $("listNew").checked = false;
+function clearCompare() { cy.nodes().removeClass("new"); $("listNew").checked = false;
   $("listNew").parentElement.hidden = true; scheduleList(); }
 
 /* ---------- path finder ---------- */
@@ -905,7 +986,10 @@ function layout() {
 }
 async function addMany(text, typeOverride) {
   // Python decides types and canonical values, so the app and CLI always agree
-  const ents = await new Promise((res) => bridge.prepareEntities(text, typeOverride || "Auto", (s) => res(JSON.parse(s))));
+  const { entities: ents, skipped } = await new Promise((res) =>
+    bridge.prepareEntities(text, typeOverride || "Auto", (s) => res(JSON.parse(s))));
+  if (skipped.length) log(`Skipped ${skipped.length} invalid value(s): ${skipped.slice(0, 8).join(", ")}` +
+                          (skipped.length > 8 ? ", …" : ""), "warn");
   if (!ents.length) return;
   snapshot();
   const added = [];
@@ -945,7 +1029,11 @@ function linkSelected() {
 function graphJson() {
   const els = cy.json().elements;
   // icons are re-derived from type on load, so don't bloat saves with their data-URLs
-  (els.nodes || []).forEach((n) => { if (n.data) delete n.data.icon; });
+  (els.nodes || []).forEach((n) => {
+    if (!n.data) return;
+    delete n.data.icon;
+    (n.data.members || []).forEach((m) => { if (m.node && m.node.data) delete m.node.data.icon; });  // inside groups too
+  });
   return JSON.stringify({ app: "ReconGraph", version: 2, elements: els, zoom: cy.zoom(), pan: cy.pan() });
 }
 
@@ -980,8 +1068,11 @@ $("filter").addEventListener("input", (e) => {
   const q = e.target.value.trim().toLowerCase();
   cy.elements().removeClass("dim hit");
   if (!q) return;
-  const hits = cy.nodes().filter((n) => n.data("value").toLowerCase().includes(q) ||
-    JSON.stringify(n.data("props") || {}).toLowerCase().includes(q));
+  const hits = cy.nodes().filter((n) => n.data("group")
+    ? (n.data("members") || []).some((m) => (m.node.data.value || "").toLowerCase().includes(q) ||
+        JSON.stringify(m.node.data.props || {}).toLowerCase().includes(q))
+    : n.data("value").toLowerCase().includes(q) ||
+    searchableProps(n).includes(q));
   cy.elements().not(hits.closedNeighborhood()).addClass("dim");
   hits.addClass("hit");
 });

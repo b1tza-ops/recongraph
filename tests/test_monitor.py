@@ -4,6 +4,7 @@ import time
 import pytest
 
 from recongraph import cache, monitor as mon_mod
+from recongraph.engine import Graph
 from recongraph.model import REGISTRY, TransformResult
 
 
@@ -116,3 +117,44 @@ def test_run_error_does_not_crash(isolate, monkeypatch):
     m = mgr.create("err", [{"type": "Domain", "value": "x.test"}], ["footprint"], 300)
     mgr._run(m)  # engine catches per-transform errors, so this still produces a baseline
     assert results and not m.running
+
+
+def test_offline_run_is_not_reported_as_everything_gone(isolate, monkeypatch):
+    """Regression: a run where lookups fail (offline / service down) used to report every entity as gone,
+    then save the near-empty result as baseline so the next good run reported everything as new."""
+    fake_transforms(monkeypatch, ["www", "api", "mail"])
+    m = mon_mod.Monitor({"id": "off", "name": "x", "targets": [{"type": "Domain", "value": "acme.test"}],
+                         "machines": ["footprint"], "interval": 3600})
+    m.run_once()                                  # baseline
+    full = set(Graph.load(m.state_path).nodes)
+
+    def boom(e):
+        raise RuntimeError("can't reach crt.sh (network error)")
+    for t in ("To subdomains (cert logs)", "To IP addresses", "To ASN & location"):
+        for (_ty, n), tr in REGISTRY.items():
+            if n == t:
+                monkeypatch.setattr(tr, "func", boom)
+    r = m.run_once()                              # everything fails
+    assert r["incomplete"] and r["gone"] == 0 and not r["changed"]
+    assert set(Graph.load(m.state_path).nodes) == full  # state not degraded
+
+    fake_transforms(monkeypatch, ["www", "api", "mail"])
+    r = m.run_once()                              # back online, nothing actually changed
+    assert not r["changed"] and r["added"] == 0 and not r.get("incomplete")
+
+
+def test_new_monitor_takes_baseline_immediately(isolate):
+    mgr = mon_mod.MonitorManager()
+    mon = mgr.create("x", [{"type": "Domain", "value": "a.test"}], ["footprint"], 7 * 86400)
+    assert mon.next_run <= time.time()
+
+
+def test_failed_run_is_recorded_and_no_double_runs(isolate, monkeypatch):
+    mgr = mon_mod.MonitorManager()
+    mon = mgr.create("x", [{"type": "Domain", "value": "a.test"}], ["footprint"], 3600)
+    monkeypatch.setattr(mon_mod.Monitor, "run_once", lambda self, use_cache=False: 1 / 0)
+    assert mgr._claim(mon) and not mgr._claim(mon)   # second claim refused while running
+    mgr._run(mon)
+    assert not mon.running and "ZeroDivisionError" in mon.history[-1]["error"]
+    reloaded = mon_mod.MonitorManager().monitors[mon.id]
+    assert "ZeroDivisionError" in reloaded.history[-1]["error"]

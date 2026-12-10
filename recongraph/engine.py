@@ -48,6 +48,30 @@ def flag_reasons(p: dict) -> list[str]:
     return out
 
 
+def flatten(graph: dict) -> dict:
+    """Unpacks the app's collapsed "+N" group nodes into their member nodes and edges, so every consumer
+    (report, CSV, CLI, monitor, diff) sees the real entities. Saved files keep their groups."""
+    els = graph.get("elements", {})
+    nodes, member_edges, group_ids = [], [], set()
+    for n in els.get("nodes", []):
+        d = n.get("data", {})
+        if d.get("group"):
+            group_ids.add(d.get("id"))
+            for m in d.get("members", []):
+                nodes.append(m["node"])
+                member_edges.extend(m.get("edges", []))
+        else:
+            nodes.append(n)
+    edges, seen = [], set()
+    for e in els.get("edges", []) + member_edges:
+        d = e.get("data", {})
+        if d.get("source") in group_ids or d.get("target") in group_ids or d.get("id") in seen:
+            continue  # edges to a group node are display-only; member edges carry the real links
+        seen.add(d.get("id"))
+        edges.append(e)
+    return {**graph, "elements": {"nodes": nodes, "edges": edges}}
+
+
 class Graph:
     def __init__(self):
         self.nodes: dict[str, dict] = {}
@@ -91,6 +115,7 @@ class Graph:
     def load(cls, path_or_dict) -> "Graph":
         g = cls()
         data = path_or_dict if isinstance(path_or_dict, dict) else json.loads(Path(path_or_dict).read_text("utf-8"))
+        data = flatten(data)
         for n in data.get("elements", {}).get("nodes", []):
             d = n["data"]
             g.nodes[d["id"]] = {"id": d["id"], "type": d["type"], "value": d["value"],

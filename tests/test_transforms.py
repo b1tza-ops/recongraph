@@ -447,3 +447,40 @@ def test_github_leaks_transform(monkeypatch):
     assert r.props["github_possible_leaks"] == 1
     from recongraph.engine import is_flagged
     assert is_flagged(leak)
+
+
+def test_flatten_unpacks_groups():
+    from recongraph.engine import Graph, flatten
+    member = {"node": {"group": "nodes", "data": {"id": "Domain:a.x.com", "type": "Domain", "value": "a.x.com", "props": {}}},
+              "edges": [{"group": "edges", "data": {"id": "e1", "source": "Domain:x.com", "target": "Domain:a.x.com",
+                                                    "label": "subdomain"}}]}
+    g = {"elements": {"nodes": [
+        {"data": {"id": "Domain:x.com", "type": "Domain", "value": "x.com", "props": {}}},
+        {"data": {"id": "group:1", "group": True, "type": "Domain", "members": [member]}}],
+        "edges": [{"data": {"id": "eg", "source": "Domain:x.com", "target": "group:1", "label": "1 Domains"}}]}}
+    f = flatten(g)
+    assert [n["data"]["id"] for n in f["elements"]["nodes"]] == ["Domain:x.com", "Domain:a.x.com"]
+    assert [e["data"]["id"] for e in f["elements"]["edges"]] == ["e1"]
+    assert "Domain:a.x.com" in Graph.load(g).nodes and "a.x.com" in report.build(g)
+
+
+def test_invalid_input_is_rejected():
+    from recongraph.model import invalid_reason
+    bad = [("Domain", "@@"), ("Domain", "999.999.1.1"), ("Domain", "a@b"), ("URL", "http://"),
+           ("IP", "1.2.3"), ("Email", "a@b"), ("ASN", "ASX"), ("Port", "1.2.3.4:99999")]
+    good = [("Domain", "xn--bcher-kva.de"), ("Domain", "_dmarc.example.com"), ("IP", "2001:db8::1"),
+            ("URL", "https://a.com/x"), ("Email", "a@b.co.uk"), ("ASN", "AS13335"), ("Port", "1.2.3.4:443"),
+            ("Organization", "Acme Ltd, London")]
+    assert all(invalid_reason(t, Entity(t, v).value) for t, v in bad)
+    assert not any(invalid_reason(t, Entity(t, v).value) for t, v in good)
+
+
+def test_cli_rejects_junk_and_missing_files(tmp_path, capsys):
+    from recongraph import cli
+    with pytest.raises(SystemExit, match="no valid targets"):
+        cli.main(["scan", "@@", "999.999.1.1", "-q"])
+    with pytest.raises(SystemExit, match="file not found"):
+        cli.main(["diff", str(tmp_path / "nope.json"), str(tmp_path / "nope2.json")])
+    (tmp_path / "bad.json").write_text("{not json")
+    with pytest.raises(SystemExit, match="isn't valid JSON"):
+        cli.main(["diff", str(tmp_path / "bad.json"), str(tmp_path / "bad.json")])

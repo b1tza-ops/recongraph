@@ -41,8 +41,8 @@ def mk(*items, delay=0.0, **props):
 for t in ("To mail servers (MX)", "To name servers (NS)", "To TXT / SPF records", "To WHOIS (RDAP)",
           "To TLS certificate"):
     fake(t, "Domain", mk())
-fake("To subdomains (cert logs)", "Domain",
-     lambda e: mk(*[("Domain", f"s{i}.{e.value}", "subdomain") for i in range(12)])(e))
+fake("To subdomains (cert logs)", "Domain",  # big.test gets enough to trigger auto-grouping
+     lambda e: mk(*[("Domain", f"s{i}.{e.value}", "subdomain") for i in range(40 if "big" in e.value else 12)])(e))
 fake("To IP addresses", "Domain",  # slow for stop.test so the stop test catches it mid-run
      lambda e: mk(("IP", f"10.0.0.{len(e.value) % 9 + 1}", "A"), delay=0.4 if "stop.test" in e.value else 0.05)(e))
 fake("To ASN & location", "IP", mk(("ASN", "AS64500", "announced by")))
@@ -61,6 +61,28 @@ def fake_github(e):
 
 fake("GitHub: leaked secrets", "Domain", fake_github)
 
+# a local page with a known colour, for the screenshot check
+import threading  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+
+class _Page(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = b"<html><body style='margin:0;background:#22aa66'><h1>screenshot test</h1></body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+PAGE_URL = f"http://127.0.0.1:{_srv.server_address[1]}/green"
+
 CHECKS = []
 
 
@@ -78,7 +100,10 @@ page = w.view.page()
 _TINY_JPEG = ("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAP//////////////////"
               "////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QA"
               "FBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
-w.bridge.screenshot = lambda url: w.bridge.screenshotDone.emit(url, _TINY_JPEG, "")
+_real_screenshot = w.bridge.screenshot
+# fake external sites (no network in tests); the local test page goes through the REAL capture code
+w.bridge.screenshot = lambda url: (_real_screenshot(url) if url.startswith("http://127.0.0.1")
+                                   else w.bridge.screenshotDone.emit(url, _TINY_JPEG, ""))
 
 STEPS = []
 
@@ -291,6 +316,56 @@ def s_monitor_ran():
 @step(500)
 def s_monitor_deleted():
     js_check("monitor deleted", "!/test monitor/.test($('monBody').innerText)")
+
+
+@step(300)
+def s_real_screenshot():
+    js(f"addMany('{PAGE_URL}', 'URL').then(() => takeScreenshot("
+       "cy.nodes().filter(n => n.data('value').endsWith('/green')).first())); null")
+
+
+@step(6000)
+def s_real_screenshot_check():
+    def verify(data_url):
+        from PySide6.QtCore import QByteArray
+        from PySide6.QtGui import QImage
+        ok = False
+        if data_url:
+            img = QImage.fromData(QByteArray.fromBase64(data_url.split(",", 1)[1].encode()))
+            c = img.pixelColor(img.width() // 2, img.height() - 5)
+            ok = not img.isNull() and c.green() > 140 and c.red() < 90 and c.blue() < 140  # the page's green
+        check("screenshot captures the real page (not a blank frame)", ok, (data_url or "")[:40])
+    js("(cy.nodes('[shot]').filter(n => n.data('value').endsWith('/green')).first().data('shot') || '')", verify)
+
+
+@step(300)
+def s_big_sweep():
+    js("addMany('big.test').then(() => { cy.nodes().unselect(); cy.getElementById('Domain:big.test').select(); "
+       "runMachine(MACHINES.Domain[1][1], 'Domain'); }); null")
+
+
+@step(4000)
+def s_big_sweep_check():
+    # regression: auto-grouping used to hide subdomains from machines, so the sweep checked none of them
+    js_check("security sweep checks subdomains even when they get grouped",
+             "cy.getElementById('Domain:s3.big.test').nonempty() && cy.getElementById('Domain:s3.big.test').data('flag')")
+    js_check("clean subdomains are folded into a group, the finding stays visible",
+             "cy.nodes('[?group]').filter(g => g.data('gparent') === 'Domain:big.test').length === 1")
+    js_check("entities tab lists members inside groups", "(() => { setTab(true); $('listFilter').value = 's30.big.test';"
+             " renderList(); const t = $('listBody').innerText; $('listFilter').value = ''; setTab(false);"
+             " return t.includes('s30.big.test') && t.includes('in group'); })()")
+    js("graphJson()", lambda g: check("report/CSV/CLI handle grouped graphs (used to crash)",
+                                      _grouped_ok(json.loads(g))))
+
+
+def _grouped_ok(graph):
+    from recongraph.csvexport import graph_to_csv
+    from recongraph.engine import Graph
+    try:
+        return ("s30.big.test" in report.build(graph) and "s30.big.test" in graph_to_csv(graph)
+                and "Domain:s30.big.test" in Graph.load(graph).nodes)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 @step(300)

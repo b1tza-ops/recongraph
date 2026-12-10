@@ -26,6 +26,15 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
+def carry_over(old: Graph, new: Graph, nodes: list[dict]) -> None:
+    """Copies nodes (and edges between nodes that now exist) from an old graph into a new one."""
+    for n in nodes:
+        new.nodes[n["id"]] = n
+    for eid, e in old.edges.items():
+        if eid not in new.edges and e["source"] in new.nodes and e["target"] in new.nodes:
+            new.edges[eid] = e
+
+
 class Monitor:
     """One monitored investigation: targets + machines + interval + run history."""
 
@@ -86,12 +95,23 @@ class Monitor:
                   "changed": False, "details": [], "errors": len(eng.errors)}
         if old is not None:
             d = diff(old, eng.g)
+            incomplete = bool(eng.errors)
+            if incomplete:
+                # Some lookups failed (offline, rate limited, service down). Whatever is "missing" may only be
+                # missing because its lookup failed, so don't report it as gone, and keep it in the saved state
+                # so the next good run doesn't report it all as new.
+                carry_over(old, eng.g, d["gone"])
+                result["incomplete"] = True
+                d["gone"] = []
             result.update(added=len(d["added"]), gone=len(d["gone"]), newly_flagged=len(d["newly_flagged"]),
                           changed=bool(d["added"] or d["gone"] or d["newly_flagged"]))
             result["details"] = (
                 [f"+ {n['type']} {n['value']}" for n in d["added"][:40]] +
                 [f"- {n['type']} {n['value']}" for n in d["gone"][:40]] +
                 [f"⚑ {n['value']}: {'; '.join(flag_reasons(n['props']))}" for n in d["newly_flagged"]])
+            if incomplete:
+                result["details"].append(f"! {len(eng.errors)} lookup(s) failed — 'gone' not reported this run: "
+                                         + "; ".join(eng.errors[:3]))
             if self.state_path.exists():
                 self.state_path.replace(self.state_path.with_suffix(".prev.json"))
         else:
@@ -99,6 +119,7 @@ class Monitor:
         MONITORS_DIR.mkdir(parents=True, exist_ok=True)
         eng.g.save(self.state_path)
         self.history.append(result)
+        del self.history[:-50]
         self.save()
         eng.pool.shutdown(wait=False)
         return result
@@ -132,7 +153,7 @@ class MonitorManager:
 
     def create(self, name: str, targets: list[dict], machines: list[str], interval: int) -> Monitor:
         mon = Monitor({"id": uuid.uuid4().hex[:12], "name": name or "Monitor", "targets": targets,
-                       "machines": machines, "interval": interval, "next_run": _now() + interval})
+                       "machines": machines, "interval": interval, "next_run": _now()})  # baseline asap
         with self._lock:
             self.monitors[mon.id] = mon
         mon.save()
@@ -157,24 +178,38 @@ class MonitorManager:
             for p in (mon.def_path, mon.state_path, mon.state_path.with_suffix(".prev.json")):
                 p.unlink(missing_ok=True)
 
+    def _claim(self, mon: Monitor) -> bool:
+        """Marks a monitor as running; False if it already is (scheduler and 'Run now' can race)."""
+        with self._lock:
+            if mon.running:
+                return False
+            mon.running = True
+            return True
+
     def run_now(self, mon_id: str) -> None:
         """Trigger a run immediately in the background."""
         with self._lock:
             mon = self.monitors.get(mon_id)
-        if mon and not mon.running:
+        if mon and self._claim(mon):
             threading.Thread(target=self._run, args=(mon,), daemon=True).start()
 
     def _run(self, mon: Monitor) -> None:
-        mon.running = True
+        """Runs a monitor that has already been claimed."""
         try:
             result = mon.run_once()
         except Exception as ex:  # a monitor run must never kill the scheduler
             result = {"time": _iso(_now()), "changed": False, "error": f"{type(ex).__name__}: {ex}"}
             mon.last_run = _now()
             mon.next_run = mon.last_run + mon.interval
+            mon.history.append(result)  # keep a record of failed runs too
+            try:
+                mon.save()
+            except OSError:
+                pass
         finally:
             mon.running = False
-        self.on_result(mon.id, result)
+        if mon.id in self.monitors:  # deleted while it ran -> nothing to report
+            self.on_result(mon.id, result)
 
     def start(self) -> None:
         if self._thread:
@@ -189,7 +224,9 @@ class MonitorManager:
         while not self._stop.wait(20):
             now = _now()
             with self._lock:
-                due = [m for m in self.monitors.values() if m.enabled and not m.running and m.next_run <= now]
+                due = [m for m in self.monitors.values() if m.enabled and m.next_run <= now]
             for mon in due:
+                if self._stop.is_set() or not self._claim(mon):
+                    continue
                 mon.next_run = now + mon.interval  # reserve the slot before the (slow) run
                 self._run(mon)

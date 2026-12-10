@@ -89,6 +89,43 @@ def guess_type(v: str) -> str:
     return "Domain"
 
 
+# types whose values are names, not tokens: "Acme Ltd", "London, UK" — never split on spaces/commas
+FREE_TEXT_TYPES = {"Organization", "Location", "Technology", "Registrar", "Certificate"}
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?!-)([a-z0-9_-]{1,63}\.)+[a-z][a-z0-9-]{1,62}$", re.I)
+_EMAIL_RE = re.compile(r"^[^@\s]+@([a-z0-9-]+\.)+[a-z]{2,}$", re.I)
+
+
+def invalid_reason(etype: str, value: str) -> str | None:
+    """None if `value` (already normalised) is a plausible `etype`, else a short reason."""
+    if not value:
+        return "empty"
+    if etype == "Domain":
+        return None if _DOMAIN_RE.match(value) else "not a valid domain name"
+    if etype == "IP":
+        try:
+            ipaddress.ip_address(value)
+            return None
+        except ValueError:
+            return "not a valid IP address"
+    if etype == "Netblock":
+        try:
+            ipaddress.ip_network(value, strict=False)
+            return None
+        except ValueError:
+            return "not a valid CIDR range"
+    if etype == "URL":
+        u = urlsplit(value)
+        return None if u.scheme in ("http", "https") and u.hostname else "not an http(s) URL with a host"
+    if etype == "Email":
+        return None if _EMAIL_RE.match(value) else "not a valid email address"
+    if etype == "ASN":
+        return None if re.fullmatch(r"AS\d{1,10}", value) else "not an ASN (e.g. AS13335)"
+    if etype == "Port":
+        host, _, port = value.rpartition(":")
+        return None if host and port.isdigit() and 0 < int(port) < 65536 else "not host:port"
+    return None if len(value) <= 300 else "too long"
+
+
 @dataclass
 class Entity:
     type: str
