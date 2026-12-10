@@ -1,0 +1,822 @@
+/* ReconGraph front-end: Cytoscape graph + Qt WebChannel bridge to Python transforms. */
+const STYLE = {
+  Domain:       { color: "#3b82f6", shape: "round-rectangle" },
+  IP:           { color: "#f59e0b", shape: "ellipse" },
+  URL:          { color: "#06b6d4", shape: "round-tag" },
+  Email:        { color: "#ec4899", shape: "round-diamond" },
+  ASN:          { color: "#8b5cf6", shape: "hexagon" },
+  Netblock:     { color: "#c084fc", shape: "round-octagon" },
+  Organization: { color: "#a3e635", shape: "barrel" },
+  Port:         { color: "#ef4444", shape: "round-triangle" },
+  Technology:   { color: "#14b8a6", shape: "round-pentagon" },
+  Registrar:    { color: "#eab308", shape: "barrel" },
+  Location:     { color: "#f97316", shape: "star" },
+  Certificate:  { color: "#22c55e", shape: "round-heptagon" },
+};
+const MAX_PARALLEL = 6;
+const $ = (id) => document.getElementById(id);
+let bridge = null, jobSeq = 0, dirty = false, stopGen = 0;
+let batchTotal = 0, batchDone = 0;            // progress of the current burst of work
+const JOB_TIMEOUT_MS = 180000;                // a job still running after this is given up on
+const pending = new Map();   // jobId -> { nodeId, resolve }
+const queue = [];            // waiting jobs
+const undoStack = [];
+
+if (typeof cytoscapeFcose !== "undefined") cytoscape.use(cytoscapeFcose);
+const BIG = 1000;  // above this many elements, trade visual niceties for speed
+const cy = cytoscape({
+  container: $("cy"),
+  maxZoom: 1.6, minZoom: 0.05,
+  style: [
+    { selector: "node", style: {
+        "background-color": (n) => (STYLE[n.data("type")] || {}).color || "#94a3b8",
+        "shape": (n) => (STYLE[n.data("type")] || {}).shape || "ellipse",
+        "label": "data(label)", "color": "#d7deea", "font-size": 10,
+        "text-valign": "bottom", "text-margin-y": 5, "text-wrap": "ellipsis", "text-max-width": 160,
+        "width": 30, "height": 30, "border-width": 2, "border-color": "#0f1218",
+        "min-zoomed-font-size": 7 } },
+    { selector: "node[?flag]", style: { "border-color": "#ef4444", "border-width": 4 } },
+    { selector: "node[?hasNotes]", style: { "underlay-color": "#facc15", "underlay-opacity": 0.25, "underlay-padding": 6 } },
+    { selector: "node:selected", style: { "border-color": "#fff", "border-width": 3 } },
+    { selector: "node.busy", style: { "border-color": "#facc15", "border-style": "dashed", "border-width": 3 } },
+    { selector: "node.dim, edge.dim", style: { "opacity": 0.15 } },
+    { selector: "node.new", style: { "underlay-color": "#22c55e", "underlay-opacity": 0.45, "underlay-padding": 8 } },
+    { selector: "node.path", style: { "border-color": "#a855f7", "border-width": 4 } },
+    { selector: "edge.path", style: { "line-color": "#a855f7", "target-arrow-color": "#a855f7", "width": 3 } },
+    { selector: "node.hit", style: { "border-color": "#facc15", "border-width": 4 } },
+    { selector: "edge", style: {
+        "width": 1.3, "line-color": "#334155", "target-arrow-color": "#334155",
+        "target-arrow-shape": "triangle", "curve-style": "bezier", "arrow-scale": 0.8,
+        "label": "data(label)", "font-size": 8, "color": "#64748b",
+        "text-rotation": "autorotate", "text-background-color": "#0f1218",
+        "text-background-opacity": 1, "text-background-padding": 1, "min-zoomed-font-size": 9 } },
+    { selector: "edge[?manual]", style: { "line-style": "dashed", "line-color": "#facc15", "target-arrow-color": "#facc15" } },
+    { selector: "edge:selected", style: { "line-color": "#3b82f6", "target-arrow-color": "#3b82f6" } },
+  ],
+});
+
+/* ---------- helpers ---------- */
+let logBuf = [], logFlush = null;
+function log(msg, cls = "") {
+  const d = document.createElement("div");
+  d.className = cls;
+  d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  logBuf.push(d);
+  if (!logFlush) logFlush = requestAnimationFrame(flushLog);  // one DOM update per frame
+}
+function flushLog() {
+  logFlush = null;
+  const box = $("log"), frag = document.createDocumentFragment();
+  logBuf.splice(0).forEach((d) => frag.appendChild(d));
+  box.appendChild(frag);
+  while (box.childElementCount > 1500) box.firstChild.remove();
+  box.scrollTop = box.scrollHeight;
+}
+const entityId = (type, value) => `${type}:${value.trim().toLowerCase()}`;
+
+
+// red border for nodes carrying something worth a look
+function isFlagged(p) {
+  return !!((p.vulns && p.vulns.length) || p.tls_error || p.vt_malicious > 0 ||
+            p.takeover_risk || p.email_grade === "poor" || p.axfr_vulnerable ||
+            (p.exposed_files && p.exposed_files.length) || p.exposure || p.phishing_risk ||
+            (p.risky_ports && p.risky_ports.length));
+}
+function setProps(node, props) {
+  node.data("props", props);
+  node.data("flag", isFlagged(props));
+  node.data("hasNotes", !!(props.notes && props.notes.trim()));
+}
+
+function addEntity(ent, near) {
+  const id = ent.id || entityId(ent.type, ent.value);
+  let node = cy.getElementById(id);
+  if (node.nonempty()) {
+    setProps(node, Object.assign({}, node.data("props"), ent.props || {}));
+    return { node, isNew: false };
+  }
+  const centre = () => { const ext = cy.extent(); return { x: (ext.x1 + ext.x2) / 2, y: (ext.y1 + ext.y2) / 2 }; };
+  const pos = near ? { x: near.x, y: near.y } : freeSpotNear(centre());
+  node = cy.add({ group: "nodes", position: pos,
+    data: { id, type: ent.type, value: ent.value, label: ent.value, props: {} } });
+  setProps(node, ent.props || {});
+  return { node, isNew: true };
+}
+
+function addEdge(src, tgt, label, manual = false) {
+  const id = `${src}->${tgt}:${label}`;
+  if (cy.getElementById(id).empty()) cy.add({ group: "edges", data: { id, source: src, target: tgt, label, manual } });
+}
+
+const MIN_GAP = 70;  // px between node centres when placing new nodes
+// Spatial hash of node positions: free-space checks look at 9 cells instead of every node.
+class Grid {
+  constructor(ignore) {
+    this.cells = new Map();
+    cy.nodes().forEach((n) => { if (!ignore.has(n.id())) this.put(n.position()); });
+  }
+  key(x, y) { return `${Math.floor(x / MIN_GAP)},${Math.floor(y / MIN_GAP)}`; }
+  put(p) { const k = this.key(p.x, p.y); (this.cells.get(k) || this.cells.set(k, []).get(k)).push({ x: p.x, y: p.y }); }
+  free(p) {
+    const cx = Math.floor(p.x / MIN_GAP), cyy = Math.floor(p.y / MIN_GAP);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const q of this.cells.get(`${cx + dx},${cyy + dy}`) || [])
+        if (Math.hypot(q.x - p.x, q.y - p.y) < MIN_GAP) return false;
+    }
+    return true;
+  }
+}
+function freeSpotNear(c, ignore = new Set(), startR = 0, grid = null) {
+  grid = grid || new Grid(ignore);
+  // spiral outwards from c until a spot with no node nearby is found
+  for (let r = startR, step = 0; step < 400; step++, r += 6) {
+    const tries = Math.max(1, Math.round((2 * Math.PI * r) / MIN_GAP));
+    const off = Math.random() * Math.PI * 2;
+    for (let k = 0; k < tries; k++) {
+      const a = off + (2 * Math.PI * k) / tries;
+      const pos = { x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) };
+      if (grid.free(pos)) return pos;
+    }
+  }
+  return { x: c.x + (Math.random() - .5) * 400, y: c.y + (Math.random() - .5) * 400 };
+}
+function fanOut(source, nodes) {
+  if (!nodes.length) return;
+  const c = source.position();
+  const grid = new Grid(new Set(nodes.map((n) => n.id())));  // existing nodes only
+  const r = 110 + Math.min(nodes.length, 40) * 5;
+  const offset = Math.random() * Math.PI * 2;
+  cy.batch(() => nodes.forEach((n, i) => {
+    // preferred slot on a ring round the source; fall back to the nearest free spot outward
+    const a = offset + (2 * Math.PI * i) / nodes.length;
+    const want = { x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) };
+    const pos = grid.free(want) ? want : freeSpotNear(want, undefined, 0, grid);
+    n.position(pos);
+    grid.put(pos);
+  }));
+}
+
+let renderModeTimer = null;
+function updateCounts() {
+  clearTimeout(renderModeTimer);
+  renderModeTimer = setTimeout(updateRenderMode, 500);
+  const busy = pending.size + queue.length;
+  if (!busy) { batchTotal = 0; batchDone = 0; }
+  $("counts").textContent = `${cy.nodes().length} entities · ${cy.edges().length} links` +
+    (busy ? ` · ${batchDone}/${batchTotal} done` : "");
+  $("stopBtn").hidden = !busy;
+}
+function stopAll() {
+  stopGen++;                                   // running machines stop at their next step
+  const dropped = queue.splice(0);
+  dropped.forEach((q) => q.resolve(null));
+  batchTotal -= dropped.length;
+  log(`Stopped: ${dropped.length} queued job(s) cancelled` +
+      (pending.size ? `, ${pending.size} already running will finish` : ""), "warn");
+  updateCounts();
+}
+setInterval(() => {                            // watchdog: never leave a node spinning forever
+  const now = Date.now();
+  pending.forEach((p, job) => {
+    if (now - p.started < JOB_TIMEOUT_MS) return;
+    pending.delete(job);
+    batchDone++;
+    const n = cy.getElementById(p.nodeId);
+    if (n.nonempty() && ![...pending.values()].some((x) => x.nodeId === p.nodeId)) n.removeClass("busy");
+    log(`${p.name} on ${p.value} is taking too long — gave up waiting (results will still be added if they arrive)`, "warn");
+    p.resolve(null);
+    pump();
+  });
+}, 5000);
+
+/* ---------- undo ---------- */
+function snapshot() {
+  dirty = true;
+  undoStack.push(cy.elements().jsons());
+  const cap = cy.elements().length > 3000 ? 8 : cy.elements().length > BIG ? 15 : 40;
+  while (undoStack.length > cap) undoStack.shift();
+}
+function undo() {
+  const snap = undoStack.pop();
+  if (!snap) return log("Nothing to undo", "warn");
+  cy.elements().remove();
+  cy.add(snap);
+  cy.nodes().removeClass("busy");
+  updateCounts(); showDetails();
+}
+function removeSelected() {
+  const sel = cy.$(":selected");
+  if (sel.empty()) return;
+  snapshot(); sel.remove(); updateCounts();
+}
+
+/* ---------- transforms ---------- */
+const tCache = {};
+function transformsFor(type) {
+  return new Promise((res) => bridge.listTransforms(type, (s) => res(JSON.parse(s))));
+}
+
+function runTransform(node, name, force = false) {
+  return new Promise((resolve) => {
+    queue.push({ node, name, resolve, force });
+    batchTotal++;
+    pump();
+  });
+}
+function pump() {
+  while (pending.size < MAX_PARALLEL && queue.length) {
+    const { node, name, resolve, force } = queue.shift();
+    if (node.removed()) { resolve(null); continue; }
+    const job = String(++jobSeq);
+    pending.set(job, { nodeId: node.id(), resolve, started: Date.now(), name, value: node.data("value") });
+    node.addClass("busy");
+    log(`${name}${force ? " (fresh)" : ""} → ${node.data("value")}`);
+    bridge.runTransform(job, JSON.stringify({
+      id: node.id(), type: node.data("type"), value: node.data("value"), props: node.data("props") }), name, !!force);
+  }
+  updateCounts();
+}
+
+let activeConfirmed = false;
+async function activeAllowed(name, type, nodes) {
+  const t = (await transformsFor(type)).find((x) => x.name === name);
+  if (!t || !t.active) return true;
+  const scope = await new Promise((res) => bridge.scopeInfo((s) => res(JSON.parse(s))));
+  if (scope.length || activeConfirmed) return true;  // with a scope set, Python enforces it per target
+  const ok = confirm(`"${name}" is an ACTIVE transform: it sends traffic directly to ` +
+    `${nodes.length === 1 ? nodes[0].data("value") : nodes.length + " targets"}.\n\n` +
+    "Only run it on systems you own or are authorised to test.\n" +
+    "Tip: set a Scope in ⚙ Settings and out-of-scope targets are blocked automatically.\n\nContinue?");
+  if (ok) activeConfirmed = true;
+  return ok;
+}
+async function runOnSelection(name, type, force = false) {
+  const nodes = cy.nodes(":selected").filter((n) => n.data("type") === type);
+  if (!nodes.length || !(await activeAllowed(name, type, nodes))) return;
+  nodes.forEach((n) => runTransform(n, name, force));
+}
+function ago(ts) {
+  const m = Math.round((Date.now() / 1000 - ts) / 60);
+  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
+async function runAll(node, { skipKeyed = true } = {}) {
+  const ts = (await transformsFor(node.data("type"))).filter((t) => (t.hasKey || !skipKeyed) && !t.active);
+  return Promise.all(ts.map((t) => runTransform(node, t.name)));
+}
+
+function finishJob(r) {
+  const job = pending.get(r.jobId);
+  if (job) batchDone++;                        // late results after a watchdog give-up aren't double counted
+  pending.delete(r.jobId);
+  const src = cy.getElementById(r.sourceId);
+  if (src.nonempty() && ![...pending.values()].some((p) => p.nodeId === r.sourceId)) src.removeClass("busy");
+  setTimeout(pump, 0);
+  return { src, resolve: job ? job.resolve : () => {} };
+}
+
+function onDone(payload) {
+  const r = JSON.parse(payload);
+  const { src, resolve } = finishJob(r);
+  if (src.empty()) return resolve(null);
+  snapshot();
+  if (r.props && Object.keys(r.props).length)
+    setProps(src, Object.assign({}, src.data("props"), r.props));
+  const fresh = [];
+  cy.batch(() => {
+    r.children.forEach(({ entity, label }) => {
+      const { node, isNew } = addEntity(entity, src.position());
+      if (isNew) fresh.push(node);
+      if (node.id() !== src.id()) addEdge(src.id(), node.id(), label);
+    });
+  });
+  fanOut(src, fresh);
+  log(`${r.transform} on ${src.data("value")}: ${r.children.length} result(s), ${fresh.length} new` +
+      (r.cachedAt ? ` (cached ${ago(r.cachedAt)} — Shift+click to refresh)` : ""),
+      r.children.length || Object.keys(r.props || {}).length ? "ok" : "warn");
+  updateCounts();
+  if (src.selected()) showDetails();
+  resolve(fresh);
+}
+
+function onFail(payload) {
+  const r = JSON.parse(payload);
+  const { src, resolve } = finishJob(r);
+  log(`${r.transform} on ${src.nonempty() ? src.data("value") : r.sourceId} failed: ${r.error}`, "err");
+  updateCounts();
+  resolve(null);
+}
+
+/* ---------- machines: run the specs defined once in Python (engine.MACHINE_SPECS) ---------- */
+let MACHINE_SPECS = {};
+const MACHINES = {};   // type -> [[label, fn]] for menus
+function buildMachines(data) {
+  MACHINE_SPECS = data.specs;
+  data.gui.forEach((name) => {
+    const spec = data.specs[name];
+    (MACHINES[spec.type] = MACHINES[spec.type] || []).push([`⚙ ${spec.label}`, (node) => runSpec(name, node)]);
+  });
+}
+function selectNodes(sel, root, named) {
+  if (sel === "root") return [root];
+  const base = root.data("value").toLowerCase();
+  const out = [], seen = new Set();
+  (sel.from || ["root"]).forEach((src) => {
+    (src === "root" ? [root] : named[src] || []).forEach((n) => {
+      if (n.removed()) return;
+      n.outgoers("node").forEach((c) => {
+        if (sel.type && c.data("type") !== sel.type) return;
+        if (sel.sub && !c.data("value").toLowerCase().endsWith("." + base)) return;
+        if (!seen.has(c.id())) { seen.add(c.id()); out.push(c); }
+      });
+    });
+  });
+  return out.slice(0, sel.limit || 10000);
+}
+async function runSpec(name, root) {
+  const spec = MACHINE_SPECS[name], gen = stopGen;
+  const before = new Set(cy.nodes().map((n) => n.id()));
+  const flaggedBefore = new Set(cy.nodes("[?flag]").map((n) => n.id()));
+  log(`⚙ ${spec.label} → ${root.data("value")}`, "ok");
+  const named = {};
+  for (const step of spec.steps) {
+    if (gen !== stopGen || root.removed()) return log(`⚙ ${spec.label} stopped`, "warn");
+    if (step.if_empty && selectNodes(step.if_empty, root, named).length) continue;
+    const targets = selectNodes(step.on, root, named);
+    if (step.as) named[step.as] = targets;
+    await Promise.all(targets.flatMap((t) => step.run.map((tr) => runTransform(t, tr))));
+  }
+  if (gen !== stopGen) return log(`⚙ ${spec.label} stopped`, "warn");
+  const added = cy.nodes().filter((n) => !before.has(n.id())).length;
+  const newFlags = cy.nodes("[?flag]").filter((n) => !flaggedBefore.has(n.id()));
+  log(`⚙ ${spec.label} done on ${root.data("value")}: ${added} new entities, ${newFlags.length} flagged`,
+      newFlags.length ? "err" : "ok");
+  if (newFlags.length) { cy.nodes().unselect(); newFlags.select(); }
+  if (added > 3) layout();
+}
+function runMachine(fn, type) {
+  cy.nodes(":selected").filter((n) => n.data("type") === type).forEach((n) => fn(n));
+}
+
+/* ---------- side panel ---------- */
+let detailsToken = 0;
+async function showDetails() {
+  const token = ++detailsToken;  // later calls win; stale async renders bail out
+  const sel = cy.nodes(":selected");
+  if (sel.empty()) { $("details").hidden = true; $("empty").hidden = false; return; }
+  const n = sel.last(), type = n.data("type");
+  const sameType = sel.filter((x) => x.data("type") === type).length;
+  const mult = sameType > 1 ? ` (×${sameType})` : "";
+  $("empty").hidden = true; $("details").hidden = false;
+  $("dType").textContent = type + (sel.length > 1 ? `  ·  ${sel.length} selected` : "");
+  $("dValue").textContent = n.data("value");
+  const { notes, ...rest } = n.data("props") || {};
+  $("dProps").textContent = JSON.stringify(rest, null, 2);
+  $("dNotes").value = notes || "";
+  $("dNotes").dataset.node = n.id();
+  const ts = await transformsFor(type);
+  if (token !== detailsToken) return;
+  const box = $("dTransforms");
+  box.innerHTML = "";
+  const btn = (label, desc, onclick, cls = "") => {
+    const b = document.createElement("button");
+    b.className = "tbtn " + cls;
+    b.innerHTML = "<span></span><small></small>";
+    b.firstChild.textContent = label; b.lastChild.textContent = desc;
+    b.onclick = onclick; b.title = "Shift+click: skip the cache and fetch fresh"; box.appendChild(b);
+  };
+  (MACHINES[type] || []).forEach(([label, fn]) => btn(label + mult, "Runs several transforms in sequence", () => runMachine(fn, type), "machine"));
+  if (!ts.length) box.insertAdjacentHTML("beforeend", '<div class="muted">No transforms for this type.</div>');
+  ts.forEach((t) => btn((t.needsKey ? "🔑 " : "") + t.name + mult,
+    t.hasKey ? t.description : `Needs ${t.needsKey} API key — click ⚙`,
+    (e) => runOnSelection(t.name, type, e.shiftKey), t.hasKey ? "" : "nokey"));
+}
+cy.on("select unselect", "node", () => showDetails());
+$("dNotes").addEventListener("change", (e) => {
+  const n = cy.getElementById(e.target.dataset.node);
+  if (n.empty()) return;
+  snapshot();
+  setProps(n, Object.assign({}, n.data("props"), { notes: e.target.value }));
+});
+
+/* ---------- tabs + entity list ---------- */
+function setTab(list) {
+  $("tabList").classList.toggle("on", list); $("tabDetails").classList.toggle("on", !list);
+  $("listView").hidden = !list; $("detailView").hidden = list;
+  if (list) renderList();
+}
+$("tabDetails").onclick = () => setTab(false);
+$("tabList").onclick = () => setTab(true);
+let listTimer = null;
+function scheduleList() { if (!$("listView").hidden) { clearTimeout(listTimer); listTimer = setTimeout(renderList, 250); } }
+function renderList() {
+  const sel = $("listType"), cur = sel.value;
+  const types = [...new Set(cy.nodes().map((n) => n.data("type")))].sort();
+  sel.innerHTML = '<option value="">All types</option>' + types.map((t) =>
+    `<option>${t}</option>`).join("");
+  sel.value = types.includes(cur) ? cur : "";
+  const q = $("listFilter").value.trim().toLowerCase(), onlyFlag = $("listFlagged").checked,
+        onlyNew = $("listNew").checked;
+  const rows = cy.nodes().filter((n) => (!sel.value || n.data("type") === sel.value) &&
+    (!onlyFlag || n.data("flag")) && (!onlyNew || n.hasClass("new")) &&
+    (!q || n.data("value").toLowerCase().includes(q) || JSON.stringify(n.data("props") || {}).toLowerCase().includes(q)))
+    .sort((a, b) => (b.data("flag") - a.data("flag")) || a.data("type").localeCompare(b.data("type")) ||
+                    a.data("value").localeCompare(b.data("value")));
+  const body = $("listBody"); body.innerHTML = "";
+  rows.slice(0, 500).forEach((n) => {
+    const d = document.createElement("div");
+    d.className = "li" + (n.data("flag") ? " flag" : "");
+    d.innerHTML = '<span class="dot"></span><span class="v"></span><span class="d"></span>';
+    d.querySelector(".dot").style.background = (STYLE[n.data("type")] || {}).color || "#94a3b8";
+    d.querySelector(".v").textContent = n.data("value");
+    d.querySelector(".d").textContent = `${n.data("type")} · ${n.degree()}`;
+    d.title = "Click: select & centre · Double-click: open details";
+    d.onclick = (e) => { if (!e.ctrlKey && !e.metaKey) cy.nodes().unselect(); n.select();
+      cy.animate({ center: { eles: n } }, { duration: 250 }); };
+    d.ondblclick = () => setTab(false);
+    body.appendChild(d);
+  });
+  if (rows.length > 500) body.insertAdjacentHTML("beforeend", `<div class="more">…and ${rows.length - 500} more — narrow the filter</div>`);
+  if (!rows.length) body.innerHTML = '<div class="more">No matching entities.</div>';
+}
+["listType", "listFlagged", "listNew"].forEach((id) => $(id).addEventListener("change", renderList));
+$("listFilter").addEventListener("input", renderList);
+cy.on("add remove data", scheduleList);
+
+/* ---------- compare with saved investigation ---------- */
+let compareInfo = null;
+function onCompare(payload) {
+  const { name, graph } = JSON.parse(payload);
+  const old = new Map((graph.elements.nodes || []).map((n) => [n.data.id, n.data]));
+  cy.nodes().removeClass("new");
+  const added = cy.nodes().filter((n) => !old.has(n.id()));
+  const removed = [...old.values()].filter((d) => cy.getElementById(d.id).empty());
+  const newFlags = cy.nodes().filter((n) => n.data("flag") && old.has(n.id()) && !isFlagged(old.get(n.id()).props || {}));
+  added.addClass("new");
+  compareInfo = { name, added: added.length, removed };
+  log(`Compared with ${name}: ${added.length} new, ${removed.length} gone, ${newFlags.length} newly flagged`,
+      added.length || newFlags.length ? "warn" : "ok");
+  const byType = {};
+  added.forEach((n) => { byType[n.data("type")] = (byType[n.data("type")] || 0) + 1; });
+  if (added.length) log("  new: " + Object.entries(byType).map(([t, c]) => `${c} ${t}`).join(", "));
+  removed.slice(0, 15).forEach((d) => log(`  gone: ${d.type} ${d.value}`));
+  if (removed.length > 15) log(`  …and ${removed.length - 15} more gone`);
+  newFlags.forEach((n) => log(`  newly flagged: ${n.data("value")}`, "err"));
+  $("listNew").parentElement.hidden = false;
+  scheduleList();
+}
+function clearCompare() { cy.nodes().removeClass("new"); compareInfo = null; $("listNew").checked = false;
+  $("listNew").parentElement.hidden = true; scheduleList(); }
+
+/* ---------- path finder ---------- */
+function showPath() {
+  const sel = cy.nodes(":selected");
+  if (sel.length !== 2) return log("Select exactly two nodes to find a path", "warn");
+  cy.elements().removeClass("path dim");
+  const res = cy.elements().aStar({ root: sel[0], goal: sel[1], directed: false });
+  if (!res.found) return log(`No connection between ${sel[0].data("value")} and ${sel[1].data("value")}`, "warn");
+  res.path.addClass("path");
+  cy.elements().not(res.path).addClass("dim");
+  log(`Path (${res.distance} hop${res.distance === 1 ? "" : "s"}): ` +
+      res.path.nodes().map((n) => n.data("value")).join(" → ") + "   (Esc to clear)", "ok");
+}
+function clearHighlights() { cy.elements().removeClass("path dim hit"); $("filter").value = ""; }
+
+/* ---------- command palette (Ctrl+K) ---------- */
+let palItems = [], palIdx = 0;
+async function buildCommands() {
+  const cmds = [];
+  const sel = cy.nodes(":selected");
+  const types = [...new Set(sel.map((n) => n.data("type")))];
+  for (const type of types) {
+    const cnt = sel.filter((n) => n.data("type") === type).length;
+    const suffix = ` — ${cnt} ${type}${cnt > 1 ? "s" : ""}`;
+    (MACHINES[type] || []).forEach(([label, fn]) => cmds.push({ label: label + suffix, run: () => runMachine(fn, type) }));
+    (await transformsFor(type)).forEach((t) => {
+      cmds.push({ label: `${t.needsKey ? "🔑 " : ""}${t.name}${suffix}`, hint: t.description,
+                  run: (e) => runOnSelection(t.name, type, e && e.shiftKey) });
+    });
+  }
+  if (sel.length === 2) cmds.push({ label: "Show path between selected", run: showPath });
+  if (sel.length) cmds.push({ label: "Select neighbours of selection", run: () => sel.closedNeighborhood().select() });
+  [...new Set(cy.nodes().map((n) => n.data("type")))].forEach((t) =>
+    cmds.push({ label: `Select all ${t}`, run: () => { cy.nodes().unselect(); cy.nodes(`[type = '${t}']`).select(); } }));
+  cmds.push({ label: "Select flagged", run: () => { cy.nodes().unselect(); cy.nodes("[?flag]").select(); } });
+  [["Layout: organic", "cose"], ["Layout: rings (from targets)", "rings"], ["Layout: by degree", "concentric"], ["Layout: tree", "breadthfirst"],
+   ["Layout: grid", "grid"], ["Layout: circle", "circle"]].forEach(([l, v]) =>
+    cmds.push({ label: l, run: () => { $("layoutSel").value = v; layout(); } }));
+  [["Open…", "open"], ["Save…", "save"], ["Import list…", "import"], ["New investigation", "new"],
+   ["Compare with saved investigation…", "compare"], ["Clear comparison", "clearcompare"],
+   ["Export HTML report…", "report"], ["Export CSV…", "csv"], ["Export PNG…", "png"],
+   ["Clear results cache", "clearcache"], ["Settings / API keys", "settings"]].forEach(([l, a]) =>
+    cmds.push({ label: l, run: FILE_ACTIONS[a] }));
+  cmds.push({ label: "Fit graph", run: () => cy.fit(undefined, 40) }, { label: "Undo", run: undo },
+            { label: "Stop all running work (Ctrl+.)", run: stopAll });
+  return cmds;
+}
+async function openPalette() {
+  palItems = await buildCommands();
+  $("palette").hidden = false;
+  $("palInput").value = ""; renderPalette(); $("palInput").focus();
+}
+function closePalette() { $("palette").hidden = true; }
+function palMatches() {
+  const q = $("palInput").value.toLowerCase().split(/\s+/).filter(Boolean);
+  return palItems.filter((c) => q.every((w) => c.label.toLowerCase().includes(w)));
+}
+function renderPalette() {
+  const m = palMatches(); palIdx = Math.min(palIdx, Math.max(0, m.length - 1));
+  const box = $("palList"); box.innerHTML = "";
+  m.slice(0, 50).forEach((c, i) => {
+    const d = document.createElement("div");
+    d.className = "pi" + (i === palIdx ? " on" : "");
+    d.innerHTML = "<span></span><small></small>";
+    d.firstChild.textContent = c.label; d.lastChild.textContent = c.hint || "";
+    d.onclick = (e) => { closePalette(); c.run(e); };
+    box.appendChild(d);
+  });
+  if (!m.length) box.innerHTML = '<div class="more">No matching commands</div>';
+}
+$("palInput").addEventListener("input", () => { palIdx = 0; renderPalette(); });
+$("palInput").addEventListener("keydown", (e) => {
+  const m = palMatches();
+  if (e.key === "ArrowDown") { palIdx = Math.min(palIdx + 1, m.length - 1); renderPalette(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { palIdx = Math.max(palIdx - 1, 0); renderPalette(); e.preventDefault(); }
+  else if (e.key === "Enter" && m[palIdx]) { closePalette(); m[palIdx].run(e); }
+  else if (e.key === "Escape") closePalette();
+});
+$("palette").addEventListener("mousedown", (e) => { if (e.target.id === "palette") closePalette(); });
+
+/* ---------- context menu ---------- */
+const ctx = $("ctx");
+function hideCtx() { ctx.hidden = true; }
+cy.on("cxttap", "node", async (evt) => {
+  const n = evt.target, type = n.data("type");
+  if (!n.selected()) { cy.nodes().unselect(); n.select(); }
+  const ts = await transformsFor(type);
+  ctx.innerHTML = "";
+  const item = (label, fn) => { const d = document.createElement("div"); d.textContent = label;
+    d.onclick = (e) => { hideCtx(); fn(e); }; ctx.appendChild(d); };
+  (MACHINES[type] || []).forEach(([label, fn]) => item(label, () => runMachine(fn, type)));
+  if (MACHINES[type]) ctx.appendChild(document.createElement("hr"));
+  ts.forEach((t) => item((t.needsKey ? "🔑 " : "") + t.name, (e) => runOnSelection(t.name, type, e.shiftKey)));
+  if (ts.length) { item("▶ Run all free transforms", () => runAll(n)); ctx.appendChild(document.createElement("hr")); }
+  item("Copy value", () => navigator.clipboard.writeText(n.data("value")));
+  item("Select neighbours", () => n.closedNeighborhood().select());
+  if (cy.nodes(":selected").length === 2) item("Show path between the 2 selected", showPath);
+  item("Select all of this type", () => cy.nodes(`[type = '${type}']`).select());
+  item("Delete", removeSelected);
+  const e = evt.originalEvent;
+  ctx.style.left = Math.min(e.clientX, innerWidth - 360) + "px";
+  ctx.hidden = false;
+  ctx.style.top = Math.max(4, Math.min(e.clientY, innerHeight - ctx.offsetHeight - 8)) + "px";
+});
+cy.on("tap", hideCtx);
+document.addEventListener("click", (e) => { if (!ctx.contains(e.target)) hideCtx(); });
+
+/* ---------- toolbar ---------- */
+const ORGANIC_MAX = 500;  // force-directed above this gets slow (O(n²)); switch to rings
+function ringsOpts() {
+  // Radial layout, O(n): starting points (nodes nothing points to) in the middle, then each
+  // BFS level outward. A level that doesn't fit on one ring spills onto the next, and nodes
+  // are ordered by their parent's angle so each branch stays in its own sector.
+  let roots = cy.nodes().filter((n) => n.indegree(false) === 0);
+  if (!roots.length) roots = cy.collection(cy.nodes().max((n) => n.degree()).ele);
+  const depth = {}, parent = {};
+  cy.elements().bfs({ roots, directed: false, visit: (v, e, u, i, d) => {
+    depth[v.id()] = d; if (u) parent[v.id()] = u.id(); } });
+  const levels = [];
+  cy.nodes().forEach((n) => {
+    const d = depth[n.id()] ?? (levels.length + 1);  // disconnected leftovers go outermost
+    (levels[d] = levels[d] || []).push(n);
+  });
+  const SPACING = 52, RING_GAP = 62, pos = {}, angle = {};
+  let r = 0;
+  levels.forEach((nodes, d) => {
+    if (!nodes) return;
+    nodes.sort((a, b) => (angle[parent[a.id()]] ?? 0) - (angle[parent[b.id()]] ?? 0) ||
+                         a.data("value").localeCompare(b.data("value")));
+    if (d === 0 && nodes.length === 1) { pos[nodes[0].id()] = { x: 0, y: 0 }; angle[nodes[0].id()] = 0; r = 0; return; }
+    r += d === 0 ? 0 : 130;
+    let i = 0;
+    while (i < nodes.length) {
+      r = Math.max(r, 90);
+      const cap = Math.max(6, Math.floor((2 * Math.PI * r) / SPACING));
+      const ring = nodes.slice(i, i + cap);
+      ring.forEach((n, k) => {
+        const a = (2 * Math.PI * (k + 0.5)) / ring.length;
+        pos[n.id()] = { x: r * Math.cos(a), y: r * Math.sin(a) };
+        angle[n.id()] = a;
+      });
+      i += cap;
+      if (i < nodes.length) r += RING_GAP;
+    }
+  });
+  return { name: "preset", positions: (n) => pos[n.id()], animate: cy.nodes().length < 400,
+           animationDuration: 600, fit: true, padding: 40 };
+}
+function organicOpts(randomize) {
+  const n = cy.nodes().length;
+  if (n > ORGANIC_MAX) return ringsOpts();
+  if (typeof cytoscapeFcose === "undefined")  // fallback: built-in (slow on big graphs)
+    return { name: "cose", animate: false, randomize, padding: 60, numIter: n > 500 ? 400 : 2000,
+             nodeRepulsion: () => 220000, idealEdgeLength: () => 110 };
+  // never "draft": spectral-only stacks structurally identical nodes (e.g. all subdomains) on one spot
+  return { name: "fcose", quality: "default", randomize, animate: n < 400,
+           animationDuration: 600, padding: 60, nodeRepulsion: () => 9000, idealEdgeLength: () => 95,
+           nodeSeparation: 90, packComponents: true, numIter: n > 1000 ? 500 : n > 400 ? 1200 : 2500 };
+}
+function updateRenderMode() {
+  const big = cy.elements().length > BIG, r = cy.renderer && cy.renderer();
+  if (!r) return;
+  r.hideEdgesOnViewport = big;       // drop edges while panning/zooming
+  r.textureOnViewport = big;         // pan a cached bitmap instead of redrawing
+}
+let currentLayout = null;
+function runLayout(opts) {
+  if (currentLayout) { try { currentLayout.stop(); } catch (e) { /* already finished */ } }
+  currentLayout = cy.layout(opts);
+  currentLayout.one("layoutstop", () => { currentLayout = null; });
+  currentLayout.run();
+}
+function layout() {
+  const name = $("layoutSel").value;
+  const opts = { name, animate: cy.nodes().length < 400, animationDuration: 600, padding: 60 };
+  if (name === "cose") {
+    if (cy.nodes().length > ORGANIC_MAX) log(`Large graph (${cy.nodes().length} entities): using the fast rings layout`, "warn");
+    Object.assign(opts, organicOpts(false));
+  }
+  if (name === "rings") Object.assign(opts, ringsOpts());
+  if (name === "concentric") Object.assign(opts, { concentric: (n) => n.degree(), levelWidth: () => 2, minNodeSpacing: 70 });
+  if (name === "breadthfirst") Object.assign(opts, { directed: true, spacingFactor: 1.2,
+    roots: cy.nodes().filter((n) => n.indegree() === 0) });
+  runLayout(opts);
+}
+async function addMany(text, typeOverride) {
+  // Python decides types and canonical values, so the app and CLI always agree
+  const ents = await new Promise((res) => bridge.prepareEntities(text, typeOverride || "Auto", (s) => res(JSON.parse(s))));
+  if (!ents.length) return;
+  snapshot();
+  const added = [];
+  cy.batch(() => ents.forEach((ent) => {
+    const { node, isNew } = addEntity(ent);
+    if (isNew) added.push(node);
+  }));
+  cy.nodes().unselect();
+  if (added.length > 1 && cy.nodes().length === added.length) {  // empty graph: neat grid
+    const cols = Math.ceil(Math.sqrt(added.length));
+    added.forEach((n, i) => n.position({ x: ((i % cols) - cols / 2) * 170, y: (Math.floor(i / cols) - cols / 2) * 90 }));
+  }
+  cy.collection(added).select();
+  if (added.length) cy.animate({ fit: { eles: cy.collection(added), padding: 120 } }, { duration: 300 });
+  log(`Added ${added.length} entit${added.length === 1 ? "y" : "ies"}` +
+      (ents.length > added.length ? ` (${ents.length - added.length} already on graph)` : ""), "ok");
+  updateCounts();
+}
+function addFromInput() {
+  const text = $("newValue").value;
+  $("newValue").value = "";
+  return addMany(text, $("newType").value);
+}
+function newInvestigation() {
+  if (cy.nodes().length && !confirm("Clear the graph and start a new investigation? (Undo can bring it back)")) return;
+  snapshot(); cy.elements().remove(); updateCounts(); showDetails();
+}
+function linkSelected() {
+  const sel = cy.nodes(":selected");
+  if (sel.length !== 2) return log("Select exactly two nodes to link them", "warn");
+  const label = prompt("Link label:", "related to");
+  if (label === null) return;
+  snapshot();
+  addEdge(sel[0].id(), sel[1].id(), label || "related to", true);
+  updateCounts();
+}
+const graphJson = () => JSON.stringify({ app: "ReconGraph", version: 2,
+  elements: cy.json().elements, zoom: cy.zoom(), pan: cy.pan() });
+
+$("addBtn").onclick = addFromInput;
+$("newValue").addEventListener("keydown", (e) => { if (e.key === "Enter") addFromInput(); });
+// <input> drops newlines on paste, so multi-line lists are handled here directly
+$("newValue").addEventListener("paste", (e) => {
+  const text = (e.clipboardData || window.clipboardData).getData("text");
+  if (/[\r\n]/.test(text.trim())) { e.preventDefault(); addMany(text, $("newType").value); }
+});
+$("layoutSel").onchange = layout;
+$("fitBtn").onclick = () => cy.fit(undefined, 40);
+$("deleteBtn").onclick = removeSelected;
+$("linkBtn").onclick = linkSelected;
+$("undoBtn").onclick = undo;
+const FILE_ACTIONS = {
+  open: () => bridge.openGraph(),
+  save: () => { bridge.saveGraph(graphJson()); },
+  import: () => bridge.importList(),
+  new: newInvestigation,
+  png: () => bridge.exportPng(cy.png({ full: true, scale: 2, bg: "#0f1218" })),
+  report: () => bridge.exportReport(graphJson(), cy.png({ full: true, scale: 1.5, bg: "#0f1218", maxWidth: 2400 })),
+  csv: () => bridge.exportCsv(graphJson()),
+  compare: () => bridge.openForCompare(),
+  clearcompare: clearCompare,
+  clearcache: () => bridge.clearCache((n) => log(`Cleared ${n} cached result(s)`, "ok")),
+  palette: () => openPalette(),
+  settings: () => $("settingsBtn").click(),
+};
+$("fileSel").onchange = (e) => { const a = e.target.value; e.target.value = ""; if (FILE_ACTIONS[a]) FILE_ACTIONS[a](); };
+$("filter").addEventListener("input", (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  cy.elements().removeClass("dim hit");
+  if (!q) return;
+  const hits = cy.nodes().filter((n) => n.data("value").toLowerCase().includes(q) ||
+    JSON.stringify(n.data("props") || {}).toLowerCase().includes(q));
+  cy.elements().not(hits.closedNeighborhood()).addClass("dim");
+  hits.addClass("hit");
+});
+document.addEventListener("keydown", (e) => {
+  if (!$("modal").hidden) { if (e.key === "Escape") $("modal").hidden = true; return; }
+  if (!$("palette").hidden) return;
+  if (e.key === "k" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPalette(); return; }
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if (e.key === "Escape") { clearHighlights(); hideCtx(); }
+  else if (e.key === "Delete" || e.key === "Backspace") removeSelected();
+  else if (e.key === "z" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); }
+  else if (e.key === "s" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); FILE_ACTIONS.save(); }
+  else if (e.key === "." && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopAll(); }
+  else if (e.key === "o" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); FILE_ACTIONS.open(); }
+  else if (e.key === "l") layout();
+  else if (e.key === "f") cy.fit(undefined, 40);
+  else if (e.key === "a" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); cy.nodes().select(); }
+});
+
+/* ---------- settings ---------- */
+$("settingsBtn").onclick = () => bridge.getSettings((s) => {
+  const cfg = JSON.parse(s);
+  $("cfgPath").textContent = cfg.path;
+  const box = $("keyFields"); box.innerHTML = "";
+  box.insertAdjacentHTML("beforeend", '<label>Scope — domains (incl. subdomains), IPs, CIDRs; one per line. ' +
+    'Active ⚡ transforms only run on these. Empty = not restricted.</label>' +
+    '<textarea id="scopeField" rows="4" spellcheck="false" placeholder="example.com\n203.0.113.0/24"></textarea>');
+  $("scopeField").value = cfg.scope || "";
+  Object.entries(cfg.labels).forEach(([k, label]) => {
+    box.insertAdjacentHTML("beforeend", `<label></label><input type="password" data-key="${k}" spellcheck="false">`);
+    box.querySelectorAll("label")[box.querySelectorAll("label").length - 1].textContent = label;
+    box.querySelector(`input[data-key="${k}"]`).value = cfg.values[k] || "";
+  });
+  $("modal").hidden = false;
+});
+$("cancelSettings").onclick = () => { $("modal").hidden = true; };
+$("saveSettings").onclick = () => {
+  const data = {};
+  document.querySelectorAll("#keyFields input").forEach((i) => { data[i.dataset.key] = i.value; });
+  data.scope = $("scopeField").value;
+  bridge.saveSettings(JSON.stringify(data));
+  $("modal").hidden = true;
+  log("Settings saved", "ok");
+  showDetails();
+};
+
+/* ---------- bridge ---------- */
+if (typeof QWebChannel === "undefined") {
+  log("Qt WebChannel not available — start the app with `python -m recongraph`.", "err");
+} else {
+  new QWebChannel(qt.webChannelTransport, (channel) => {
+    bridge = channel.objects.bridge;
+    bridge.transformDone.connect(onDone);
+    bridge.transformFailed.connect(onFail);
+    bridge.graphLoaded.connect((s) => {
+      const g = JSON.parse(s);
+      snapshot();
+      cy.elements().remove();
+      cy.add(g.elements);
+      cy.nodes().removeClass("busy").forEach((n) => setProps(n, n.data("props") || {}));
+      const unplaced = (g.elements.nodes || []).some((n) => !n.position);
+      if (unplaced) {  // graphs made by recongraph-cli have no positions
+        runLayout({ ...organicOpts(true), animate: false });
+        cy.fit(undefined, 40);
+      } else if (g.zoom) { cy.zoom(g.zoom); cy.pan(g.pan); } else cy.fit(undefined, 40);
+      updateCounts();
+      log(`Loaded ${cy.nodes().length} entities`, "ok");
+    });
+    bridge.listImported.connect((text) => addMany(text, "Auto"));
+    bridge.compareLoaded.connect(onCompare);
+    bridge.machineSpecs((sp) => buildMachines(JSON.parse(sp)));
+    bridge.pluginStatus((s) => {
+      const p = JSON.parse(s);
+      p.loaded.forEach(([f, st]) => log(st === "ok" ? `Plugin loaded: ${f}` : `Plugin ${f} failed: ${st}`, st === "ok" ? "ok" : "err"));
+    });
+    bridge.autosaveInfo((s) => {
+      const info = JSON.parse(s);
+      if (info.exists && confirm(`Restore your last session? (${info.count} entities, autosaved ${info.when})`))
+        bridge.restoreAutosave();
+    });
+    setInterval(() => { if (dirty) { dirty = false; bridge.autosave(graphJson()); } }, 20000);
+    window.addEventListener("beforeunload", () => { if (dirty) bridge.autosave(graphJson()); });
+    bridge.entityTypes((s) => {
+      ["Auto", ...JSON.parse(s)].forEach((t) => {
+        const o = document.createElement("option"); o.textContent = t; $("newType").appendChild(o);
+      });
+    });
+    log("Ready. Add a domain, IP, URL or email — right-click it for transforms. Ctrl+K opens the command palette.");
+    updateCounts();
+  });
+}
+$("palBtn").onclick = () => openPalette();
+$("stopBtn").onclick = stopAll;

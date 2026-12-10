@@ -1,0 +1,93 @@
+"""Builds a self-contained HTML report from a saved graph."""
+from collections import defaultdict
+from datetime import datetime
+from html import escape
+
+ORDER = ["Domain", "IP", "URL", "Email", "Certificate", "Port", "Technology", "ASN",
+         "Netblock", "Organization", "Registrar", "Location"]
+HIGHLIGHT_KEYS = ("exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
+                  "takeover_risk", "email_grade", "email_issues", "dmarc_policy", "cname_chain", "vulns", "missing_security_headers", "tls_error", "tls_expires", "vt_malicious",
+                  "spf", "dmarc", "registration", "expiration", "title", "notes", "product", "role")
+
+
+def _fmt(v) -> str:
+    if isinstance(v, list):
+        return ", ".join(map(str, v))
+    if isinstance(v, dict):
+        return ", ".join(f"{k}: {x}" for k, x in v.items())
+    return str(v)
+
+
+def build(graph: dict, png_data_url: str = "") -> str:
+    nodes = [e["data"] for e in graph.get("elements", {}).get("nodes", [])]
+    edges = [e["data"] for e in graph.get("elements", {}).get("edges", [])]
+    by_id = {n["id"]: n for n in nodes}
+    links = defaultdict(list)
+    for e in edges:
+        if e["source"] in by_id and e["target"] in by_id:
+            links[e["source"]].append(f'{e["label"]} → {by_id[e["target"]]["value"]}')
+            links[e["target"]].append(f'{by_id[e["source"]]["value"]} → {e["label"]}')
+    groups = defaultdict(list)
+    for n in nodes:
+        groups[n["type"]].append(n)
+
+    findings = []
+    for n in nodes:
+        p = n.get("props") or {}
+        if p.get("vulns"):
+            findings.append((n, f"Known CVEs: {_fmt(p['vulns'])}"))
+        for f in p.get("exposed_files") or []:
+            findings.append((n, f"Exposed file [{f['severity']}]: {f['path']} — {f['finding']}"))
+        if p.get("risky_ports"):
+            findings.append((n, "Risky services exposed on ports " + ", ".join(map(str, p["risky_ports"]))))
+        if p.get("phishing_risk"):
+            findings.append((n, f"Lookalike domain: {p['phishing_risk']}"))
+        if p.get("axfr_vulnerable"):
+            findings.append((n, "Zone transfer (AXFR) allowed — all DNS records leak"))
+        if p.get("takeover_risk"):
+            findings.append((n, f"Subdomain takeover: {p['takeover_risk']}"))
+        for issue in p.get("email_issues") or []:
+            findings.append((n, f"Email: {issue}"))
+        if p.get("tls_error"):
+            findings.append((n, f"TLS problem: {p['tls_error']}"))
+        if p.get("vt_malicious"):
+            findings.append((n, f"VirusTotal: {p['vt_malicious']} engines flag as malicious"))
+        if p.get("missing_security_headers"):
+            findings.append((n, "Missing headers: " + _fmt(p["missing_security_headers"])))
+        if n["type"] == "Domain" and p.get("txt") is not None and not p.get("dmarc") \
+                and p.get("email_issues") is None:
+            findings.append((n, "No DMARC record"))
+        if n["type"] == "Port":
+            findings.append((n, f"Open port{(' — ' + p['product']) if p.get('product') else ''}"))
+
+    out = [f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>ReconGraph report</title>
+<style>body{{font:14px/1.5 system-ui,sans-serif;max-width:1100px;margin:30px auto;padding:0 20px;color:#1e293b}}
+h1{{margin-bottom:0}} .muted{{color:#64748b}} table{{border-collapse:collapse;width:100%;margin:8px 0 24px}}
+th,td{{border:1px solid #e2e8f0;padding:6px 8px;text-align:left;vertical-align:top;font-size:13px}}
+th{{background:#f1f5f9}} img{{max-width:100%;border:1px solid #e2e8f0;border-radius:6px;background:#0f1218}}
+.f td:first-child{{white-space:nowrap}} code{{font-size:12px}}</style></head><body>
+<h1>ReconGraph report</h1><p class="muted">Generated {datetime.now():%d %b %Y %H:%M} ·
+{len(nodes)} entities · {len(edges)} links</p>"""]
+    if png_data_url:
+        out.append(f'<img src="{escape(png_data_url)}" alt="graph">')
+    out.append("<h2>Summary</h2><table><tr>" +
+               "".join(f"<th>{escape(t)}</th>" for t in ORDER if groups.get(t)) + "</tr><tr>" +
+               "".join(f"<td>{len(groups[t])}</td>" for t in ORDER if groups.get(t)) + "</tr></table>")
+    if findings:
+        out.append('<h2>Points of interest</h2><table class="f"><tr><th>Entity</th><th>Note</th></tr>')
+        out += [f"<tr><td>{escape(n['value'])}</td><td>{escape(msg)}</td></tr>" for n, msg in findings]
+        out.append("</table>")
+    for t in ORDER + sorted(set(groups) - set(ORDER)):
+        if not groups.get(t):
+            continue
+        out.append(f"<h2>{escape(t)} ({len(groups[t])})</h2><table><tr><th>Value</th><th>Details</th>"
+                   "<th>Links</th></tr>")
+        for n in sorted(groups[t], key=lambda x: x["value"]):
+            p = n.get("props") or {}
+            det = "<br>".join(f"<b>{escape(k)}</b>: {escape(_fmt(p[k]))[:400]}"
+                              for k in HIGHLIGHT_KEYS if p.get(k) not in (None, "", []))
+            lk = "<br>".join(escape(x) for x in links[n["id"]][:15])
+            out.append(f"<tr><td><code>{escape(n['value'])}</code></td><td>{det}</td><td>{lk}</td></tr>")
+        out.append("</table>")
+    out.append("</body></html>")
+    return "\n".join(out)

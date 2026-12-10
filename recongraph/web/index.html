@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ReconGraph</title>
+<link rel="stylesheet" href="style.css">
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="vendor/cytoscape.min.js"></script>
+<script src="vendor/layout-base.js"></script>
+<script src="vendor/cose-base.js"></script>
+<script src="vendor/cytoscape-fcose.js"></script>
+</head>
+<body>
+<header id="toolbar">
+  <span class="brand">ReconGraph</span>
+  <select id="newType" title="Entity type"></select>
+  <input id="newValue" placeholder="example.com, 1.2.3.4 … (paste many at once)" spellcheck="false">
+  <button id="addBtn" class="primary">Add</button>
+  <span class="sep"></span>
+  <select id="layoutSel" title="Layout (L re-runs)">
+    <option value="cose">Layout: organic</option><option value="rings">Layout: rings (from targets)</option><option value="concentric">Layout: by degree</option>
+    <option value="breadthfirst">Layout: tree</option><option value="grid">Layout: grid</option>
+    <option value="circle">Layout: circle</option></select>
+  <button id="fitBtn" title="Fit to screen (F)">Fit</button>
+  <button id="deleteBtn" title="Delete selected (Del)">Delete</button>
+  <button id="linkBtn" title="Link two selected nodes">Link</button>
+  <button id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+  <span class="sep"></span>
+  <select id="fileSel" title="File">
+    <option value="">File ▾</option><option value="open">Open… (Ctrl+O)</option><option value="save">Save… (Ctrl+S)</option>
+    <option value="import">Import list…</option><option value="new">New investigation</option>
+    <option value="compare">Compare with saved…</option><option value="clearcache">Clear results cache</option>
+    <option disabled>──────────</option>
+    <option value="report">Export HTML report…</option><option value="csv">Export CSV…</option>
+    <option value="png">Export PNG…</option></select>
+  <button id="settingsBtn" title="API keys">⚙</button>
+  <button id="palBtn" title="Command palette (Ctrl+K)">⌘K</button>
+  <span class="sep"></span>
+  <input id="filter" placeholder="Highlight…" spellcheck="false">
+  <button id="stopBtn" class="danger" title="Cancel queued work (Ctrl+.)" hidden>■ Stop</button>
+  <span id="counts"></span>
+</header>
+
+<main>
+  <div id="cy"></div>
+  <aside id="panel">
+    <div class="tabs"><button id="tabDetails" class="on">Details</button><button id="tabList">Entities</button></div>
+    <div id="listView" hidden>
+      <div class="lrow"><select id="listType"><option value="">All types</option></select>
+        <input id="listFilter" placeholder="Filter…" spellcheck="false"></div>
+      <label class="muted chk"><input type="checkbox" id="listFlagged"> Flagged only</label>
+      <label class="muted chk" hidden><input type="checkbox" id="listNew"> New since compare</label>
+      <div id="listBody"></div>
+    </div>
+    <div id="detailView">
+    <div id="empty" class="muted">Add an entity, then right-click it (or select it) to run transforms.<br><br>
+      Tip: select several nodes and run a transform from this panel to run it on all of them.</div>
+    <div id="details" hidden>
+      <div class="ptype" id="dType"></div>
+      <div class="pvalue" id="dValue"></div>
+      <h4>Transforms</h4>
+      <div id="dTransforms"></div>
+      <h4>Notes</h4>
+      <textarea id="dNotes" rows="3" placeholder="Your notes on this entity…"></textarea>
+      <h4>Properties</h4>
+      <pre id="dProps"></pre>
+    </div>
+    </div>
+  </aside>
+</main>
+
+<footer id="log"></footer>
+<div id="ctx" hidden></div>
+<div id="palette" hidden><div class="pbox">
+  <input id="palInput" placeholder="Type a command or transform…  (↑↓ Enter, Shift+Enter = skip cache)" spellcheck="false">
+  <div id="palList"></div></div></div>
+<div id="modal" hidden><div class="box">
+  <h3>Settings</h3>
+  <p class="muted">API keys unlock extra transforms (marked 🔑). Stored locally in <code id="cfgPath"></code>.</p>
+  <div id="keyFields"></div>
+  <div class="row"><button id="cancelSettings">Cancel</button><button id="saveSettings" class="primary">Save</button></div>
+</div></div>
+<script src="graph.js"></script>
+</body>
+</html>

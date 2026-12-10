@@ -1,0 +1,251 @@
+"""Desktop shell: a Qt window hosting the Cytoscape graph, bridged to Python transforms."""
+from __future__ import annotations
+
+import base64
+import re
+import os
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
+
+from . import cache, config, plugins, report
+from .csvexport import graph_to_csv
+from . import transforms  # noqa: F401  (registers transforms)
+from .model import ENTITY_TYPES, Entity, guess_type, run_transform, transforms_for
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "recongraph"
+AUTOSAVE = DATA_DIR / "autosave.json"
+
+
+class Bridge(QObject):
+    transformDone = Signal(str)
+    transformFailed = Signal(str)
+    graphLoaded = Signal(str)
+    listImported = Signal(str)
+    compareLoaded = Signal(str)
+    _finished = Signal(str, bool)  # internal: worker thread -> GUI thread
+
+    def __init__(self, window: QMainWindow):
+        super().__init__()
+        self.window = window
+        self.pool = ThreadPoolExecutor(max_workers=8)
+        self._finished.connect(self._relay)
+
+    @Slot(str, bool)
+    def _relay(self, payload: str, ok: bool):
+        (self.transformDone if ok else self.transformFailed).emit(payload)
+
+    @Slot(result=str)
+    def entityTypes(self) -> str:
+        return json.dumps(ENTITY_TYPES)
+
+    @Slot(str, result=str)
+    def listTransforms(self, entity_type: str) -> str:
+        return json.dumps([{"name": t.name, "description": t.description,
+                            "needsKey": t.needs_key, "active": t.active,
+                            "hasKey": config.has_key(t.needs_key) if t.needs_key else True}
+                           for t in transforms_for(entity_type)])
+
+    @Slot(str, str, result=str)
+    def prepareEntities(self, text: str, type_override: str) -> str:
+        """Splits pasted text into entities: type detection + canonical values (same rules as the CLI)."""
+        out, seen = [], set()
+        for raw in re.split(r"[\s,;]+", text):
+            raw = raw.strip().strip("\"'<>()[]").rstrip(".,;")
+            if not raw:
+                continue
+            etype = type_override if type_override in ENTITY_TYPES else guess_type(raw)
+            ent = Entity(etype, raw)
+            if ent.id not in seen:
+                seen.add(ent.id)
+                out.append({"id": ent.id, "type": ent.type, "value": ent.value})
+        return json.dumps(out)
+
+    @Slot(result=str)
+    def machineSpecs(self) -> str:
+        from .engine import GUI_MACHINES, MACHINE_SPECS
+        return json.dumps({"specs": MACHINE_SPECS, "gui": GUI_MACHINES})
+
+    @Slot(result=str)
+    def clearCache(self) -> str:
+        return str(cache.clear())
+
+    @Slot(result=str)
+    def pluginStatus(self) -> str:
+        return json.dumps({"dir": str(plugins.PLUGIN_DIR), "loaded": PLUGIN_RESULTS})
+
+    @Slot()
+    def openForCompare(self):
+        path, _ = QFileDialog.getOpenFileName(self.window, "Compare with saved investigation", "",
+                                              "ReconGraph (*.json)")
+        if path:
+            self.compareLoaded.emit(json.dumps({"name": Path(path).name,
+                                                "graph": json.loads(Path(path).read_text(encoding="utf-8"))}))
+
+    @Slot(result=str)
+    def getSettings(self) -> str:
+        vals = config.load()
+        return json.dumps({"values": {k: v for k, v in vals.items() if k in config.KEYS},
+                           "scope": "\n".join(config.scope()), "labels": config.KEYS,
+                           "path": str(config.CONFIG_PATH)})
+
+    @Slot(result=str)
+    def scopeInfo(self) -> str:
+        return json.dumps(config.scope())
+
+    @Slot(str)
+    def saveSettings(self, data: str):
+        config.save(json.loads(data))
+
+    @Slot(str, str)
+    def exportReport(self, graph_json: str, png_data_url: str):
+        path, _ = QFileDialog.getSaveFileName(self.window, "Export report", "recongraph-report.html",
+                                              "HTML (*.html)")
+        if path:
+            Path(path).write_text(report.build(json.loads(graph_json), png_data_url), encoding="utf-8")
+
+    @Slot(str, str, str, bool)
+    def runTransform(self, job_id: str, node_json: str, name: str, force: bool):
+        node = json.loads(node_json)
+        ent = Entity(node["type"], node["value"], node.get("props") or {})
+        self.pool.submit(self._work, job_id, node["id"], ent, name, force)
+
+    def _work(self, job_id: str, source_id: str, ent: Entity, name: str, force: bool = False):
+        base = {"jobId": job_id, "sourceId": source_id, "transform": name}
+        try:
+            hit = None if force else cache.get(ent.type, ent.value, name)
+            if hit:
+                data, ts = hit
+                base.update(data, cachedAt=ts)
+            else:
+                res = run_transform(name, ent)
+                data = {"props": res.props, "children": [
+                    {"entity": c.to_dict(), "label": label} for c, label in res.children]}
+                cache.put(ent.type, ent.value, name, data)
+                base.update(data)
+            self._finished.emit(json.dumps(base, default=str), True)
+        except Exception as ex:
+            print(f"[{name}] {ent.value}: {type(ex).__name__}: {ex}", file=sys.stderr)
+            base["error"] = f"{type(ex).__name__}: {ex}"
+            self._finished.emit(json.dumps(base), False)
+
+    @Slot(str)
+    def saveGraph(self, graph_json: str):
+        path, _ = QFileDialog.getSaveFileName(self.window, "Save investigation",
+                                              "investigation.rgraph.json", "ReconGraph (*.json)")
+        if path:
+            Path(path).write_text(graph_json, encoding="utf-8")
+
+    @Slot()
+    def openGraph(self):
+        path, _ = QFileDialog.getOpenFileName(self.window, "Open investigation", "",
+                                              "ReconGraph (*.json)")
+        if path:
+            self.graphLoaded.emit(Path(path).read_text(encoding="utf-8"))
+
+    @Slot(str)
+    def autosave(self, graph_json: str):
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = AUTOSAVE.with_suffix(".tmp")
+        tmp.write_text(graph_json, encoding="utf-8")
+        tmp.replace(AUTOSAVE)  # atomic, so a crash mid-write can't corrupt it
+
+    @Slot(result=str)
+    def autosaveInfo(self) -> str:
+        try:
+            g = json.loads(AUTOSAVE.read_text(encoding="utf-8"))
+            n = len(g.get("elements", {}).get("nodes", []))
+            from datetime import datetime
+            when = datetime.fromtimestamp(AUTOSAVE.stat().st_mtime).strftime("%d %b %H:%M")
+            return json.dumps({"exists": n > 0, "count": n, "when": when})
+        except (OSError, ValueError):
+            return json.dumps({"exists": False})
+
+    @Slot()
+    def restoreAutosave(self):
+        self.graphLoaded.emit(AUTOSAVE.read_text(encoding="utf-8"))
+
+    @Slot()
+    def importList(self):
+        path, _ = QFileDialog.getOpenFileName(self.window, "Import entities (one per line)", "",
+                                              "Text / CSV (*.txt *.csv *.lst);;All files (*)")
+        if path:
+            self.listImported.emit(Path(path).read_text(encoding="utf-8", errors="replace"))
+
+    @Slot(str)
+    def exportCsv(self, graph_json: str):
+        path, _ = QFileDialog.getSaveFileName(self.window, "Export CSV", "entities.csv", "CSV (*.csv)")
+        if path:
+            Path(path).write_text(graph_to_csv(json.loads(graph_json)), encoding="utf-8", newline="")
+
+    @Slot(str)
+    def exportPng(self, data_url: str):
+        path, _ = QFileDialog.getSaveFileName(self.window, "Export image", "graph.png", "PNG (*.png)")
+        if path:
+            Path(path).write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ReconGraph")
+        self.resize(1400, 900)
+        self.view = QWebEngineView(self)
+        s = self.view.settings()
+        s.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
+        self.bridge = Bridge(self)
+        self.channel = QWebChannel(self.view.page())
+        self.channel.registerObject("bridge", self.bridge)
+        self.view.page().setWebChannel(self.channel)
+        self.view.load(QUrl.fromLocalFile(str(WEB_DIR / "index.html")))
+        self.setCentralWidget(self.view)
+        self._closing = False
+
+    def closeEvent(self, event):
+        """Grab the graph from the page and autosave it before closing."""
+        if self._closing:
+            return event.accept()
+        event.ignore()
+        self._closing = True
+
+        def save_and_close(graph_json):
+            try:
+                if graph_json:
+                    self.bridge.autosave(graph_json)
+            finally:
+                self.close()
+        self.view.page().runJavaScript("typeof graphJson === 'function' ? graphJson() : ''", 0, save_and_close)
+
+
+PLUGIN_RESULTS: list = []
+
+
+def main():
+    plugins.ensure_example()
+    PLUGIN_RESULTS.extend(plugins.load_plugins())
+    app = QApplication(sys.argv)
+    app.setApplicationName("ReconGraph")
+    app.setDesktopFileName("recongraph")
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "icon.svg")))
+    w = MainWindow()
+    w.show()
+    rc = app.exec()
+    # Autosave already ran in closeEvent. Don't let a hung network request in a worker thread
+    # keep the process alive after the window is gone.
+    w.bridge.pool.shutdown(wait=False, cancel_futures=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(rc)
+
+
+if __name__ == "__main__":
+    main()

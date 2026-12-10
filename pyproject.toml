@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "recongraph"
+version = "0.7.0"
+description = "Maltego-style OSINT link-analysis desktop app and CLI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["dnspython>=2.4", "requests>=2.31"]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+dev = ["pytest"]
+
+[project.scripts]
+recongraph-cli = "recongraph.cli:main"
+
+[project.gui-scripts]
+recongraph = "recongraph.app:main"
+
+[tool.setuptools.packages.find]
+include = ["recongraph*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.html", "*.js", "*.css", "*.svg", "*.txt"]

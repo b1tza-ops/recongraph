@@ -1,0 +1,147 @@
+# ReconGraph v0.7
+
+A Maltego-style OSINT link-analysis desktop app. Add an entity, run transforms on it,
+and build up a graph of related infrastructure.
+
+## Install
+
+```bash
+./install.sh
+```
+This creates/updates `.venv`, adds the **`recongraph`** (app) and **`recongraph-cli`** commands to
+`~/.local/bin`, and puts **ReconGraph** in your applications menu. In a VM it launches with `--disable-gpu`
+automatically. Re-run it after updating. `./uninstall.sh` removes the launchers (your data stays).
+
+Without installing: `source .venv/bin/activate && python -m recongraph`.
+
+Tests: `pytest -q` (unit + network tests, offline) and `QT_QPA_PLATFORM=offscreen python tests/gui_regression.py`
+(drives the real app end to end with fake data; exits non-zero if anything breaks).
+
+## Command line (no GUI)
+
+```bash
+recongraph-cli scan example.com                      # footprint (auto-picked for a domain)
+recongraph-cli scan example.com -m footprint -m security -o example.json --report example.html
+recongraph-cli scan -f targets.txt -m security --csv findings.csv
+recongraph-cli scan example.com -m lookalikes           # phishing / typosquat domains
+recongraph-cli scan https://example.com -m exposure     # ⚡ exposed files + robots (needs scope or confirm)
+recongraph-cli scan 203.0.113.10 -m portscan            # ⚡ TCP port scan (asks first if no scope; -y to skip)
+cat ips.txt | recongraph-cli scan                    # IPs get the "ip" machine
+recongraph-cli transforms Domain                     # list transforms (+ which API keys are set)
+recongraph-cli run "Check email security" example.com   # one transform → JSON
+recongraph-cli diff old.json new.json
+```
+Graph files from the CLI open in the app (they're laid out automatically), and the reverse works too.
+
+### Monitoring (cron)
+
+`monitor` scans fresh (no cache), compares against the last run, prints what changed and updates the state
+file. The previous run is kept as `*.prev.json`.
+
+```bash
+recongraph-cli monitor example.com --state ~/recon/example.json --report ~/recon/example.html
+```
+Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when something changed, so `||` only fires then:
+```
+0 7 * * 1  ~/.local/bin/recongraph-cli monitor example.com --state ~/recon/example.json -q --fail-on-change > ~/recon/last.txt || notify-send "ReconGraph" "example.com changed"
+```
+
+## Use
+
+- Type a value and press Enter. **Auto** detects domain / IP / CIDR / URL / email / ASN.
+  **Paste a whole list** (one per line, or comma separated) and every entry is added at once.
+  **File ▾ → Import list** loads a .txt/.csv of targets.
+- **Right-click** a node for transforms and ⚙ machines, or use the right panel.
+  Select several nodes of the same type and the panel runs the transform on all of them.
+- **⚙ Machines** chain several transforms together:
+  - **Footprint** (Domain): DNS + WHOIS + TLS + subdomains, then resolves every subdomain, then profiles every IP.
+  - **Security sweep** (Domain): email-security check, plus a subdomain-takeover check on the domain and every subdomain (subdomains are found first if needed). Risky names get selected for you.
+  - **IP profile**: PTR, ASN/location, ports, WHOIS.
+  - **Website profile** (URL): headers, tech, certificate, emails, linked domains.
+- **Ctrl+K command palette**: type a few letters to run any transform, machine, layout, export or selection on the current selection.
+- **Results cache**: repeat lookups (12 h) come from `~/.cache/recongraph`, so they're instant and don't use API quota. **Shift+click** a transform (or Shift+Enter in the palette) to fetch fresh. Clear it from File ▾.
+- **Compare with saved…** (File ▾): diff the current graph against an older save. New entities glow green, and the log lists what's new, what's gone and what's newly flagged. Use "New since compare" in the Entities tab to list them. Good for re-scanning a target weekly.
+- **Path finder**: select two nodes → right-click → *Show path* (or Ctrl+K). Press Esc to clear.
+- **Entities tab** (right panel): a searchable, sortable list of everything on the graph, with filters by type and "flagged only". Click a row to jump to that node.
+- **Layout** picker: organic, rings (from targets), by degree, tree, grid, circle. *Organic* switches to *rings*
+  automatically above 500 entities. That keeps big investigations fast: 1,800 entities lay out in about 1 s.
+- **■ Stop** (appears while work is running, or `Ctrl+.`) cancels queued jobs and stops running machines at their
+  next step. The counter shows progress as *done/total*. A job stuck for 3 minutes is released automatically.
+- **Autosave** every 20 s and on close (`~/.local/share/recongraph/autosave.json`). On start you're offered your last session back.
+- **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, possible takeover, poor email security).
+  **Yellow glow** = has your notes.
+- **Notes** box in the panel. **Link** joins two selected nodes manually (dashed edge).
+- **Undo** (`Ctrl+Z`) covers adds, deletes, transform results, links and notes.
+- **File ▾**: open/save, import list, new investigation, and exports as **HTML report** (graph image, points of interest, every entity), **CSV** (one row per entity with notes, flags and links) or **PNG**.
+- **⚙ (toolbar)**: API keys. You can also use env vars `RECONGRAPH_SHODAN_KEY` / `RECONGRAPH_VIRUSTOTAL_KEY`.
+- Keys: `Del` delete · `L` layout · `F` fit · `Ctrl+A` select all · `Ctrl+Z` undo · `Ctrl+S` save · `Ctrl+O` open ·
+  `Ctrl+K` palette · `Ctrl+.` stop · `Esc` clear highlights.
+
+## Active transforms ⚡ and scope
+
+Transforms marked **⚡** send traffic straight to the target: port scan, exposed-file check, zone transfer.
+Everything else only queries public data sources.
+
+- Set a **Scope** in ⚙ Settings: domains (subdomains included), IPs and CIDRs, one per line. Active transforms
+  then *refuse* any target outside it, so a stray click can't scan the wrong host.
+- With an empty scope the app asks for confirmation the first time you run an active transform each session.
+- "Run all free transforms" and the CLI's `all` never include active transforms.
+- CLI: `recongraph-cli scope example.com 203.0.113.0/24`, `recongraph-cli scope --clear`, or the env var
+  `RECONGRAPH_SCOPE=example.com,10.0.0.0/8`.
+
+Only run active transforms on systems you own or are authorised to test.
+
+## Transforms
+
+| Entity | Free | 🔑 With key |
+|---|---|---|
+| Domain | **lookalike domains (typo/homoglyph/TLD variants that are registered, flags ones with mail servers)** · OTX passive DNS + threat pulses · URLScan scans** · IPs · MX · NS · CNAME · **zone transfer (AXFR) check** · TXT/SPF/DMARC · **email security check** · **subdomain takeover check** · subdomains (crt.sh → CertSpotter fallback) · WHOIS (RDAP) · TLS cert · Wayback archived URLs · website | VirusTotal subdomains / passive DNS / reputation · SecurityTrails subdomains |
+| IP | **⚡ port scan (top 75 TCP ports + banners, flags exposed DBs/RDP/SMB/Redis…)** · OTX passive DNS + threat pulses · netblock (CIDR) · PTR · ASN & location · ports/CVEs (Shodan InternetDB) · WHOIS · co-hosted domains (HackerTarget, ~50/day) | Shodan host details · VirusTotal passive DNS / reputation |
+| URL | **⚡ exposed files (.git, .env, SQL dumps, backups, phpinfo, Spring actuator, keys… ~30 checks, each content-verified)** · robots.txt paths + sitemaps + security.txt contacts · headers + missing security headers · technologies · TLS cert · linked domains · emails · domain · IPs | |
+| ASN | announced prefixes · owner (RIPEstat) | |
+| Netblock | WHOIS (RDAP) | |
+| Email | domain | |
+
+Values are normalised, so the same thing typed differently is one entity: `https://A.com/` = `https://a.com`,
+`Example.com.` = `example.com`, IPv6 forms, `10.0.0.5/24` → `10.0.0.0/24`, unicode domains → punycode.
+
+Networking is polite and robust. Each service has its own parallel limit and minimum interval (for example
+VirusTotal's free 4/min), `Retry-After` is honoured, errors are readable ("rate limited — add an API key"), and API keys
+never appear in error messages or logs.
+
+Clear errors instead of silent empty results: a misspelt domain shows **NXDOMAIN — does
+not exist**, and an unregistered domain shows **not registered**. Flaky APIs (crt.sh) are retried.
+
+**Email security check**: grades SPF (missing, multiple records, `+all`/`?all`, more than 10 DNS lookups), DMARC (missing, `p=none`, `pct` below 100), DKIM on 18 common selectors, and MTA-STS.
+**Takeover check**: follows the CNAME chain and flags targets that don't resolve or that show a known
+"unclaimed" page for about 25 services (GitHub Pages, Heroku, S3, Azure, Shopify, Fastly…). These are *possible*
+risks: confirm by hand before you report one.
+
+Almost everything is passive. The exceptions: URL, TLS and takeover transforms make normal
+web requests to the site, and the AXFR check asks the target's own name servers for a zone copy.
+That is a standard check, but it is active, so only run it on authorised targets.
+
+## Your own transforms (plugins)
+
+Put `.py` files in `~/.config/recongraph/transforms/` and they load at startup (load errors show in the log).
+There's a `_example.py` in that folder; files starting with `_` are skipped, so rename it to try it.
+
+## Adding a transform
+
+```python
+from ..model import Entity, TransformResult, transform
+
+@transform("To something", "Domain", "What it does", needs_key=None)  # or "shodan"
+def to_something(e: Entity) -> TransformResult:
+    r = TransformResult()
+    r.add("IP", "1.2.3.4", "edge label", any_prop="value")
+    r.props["note"] = "stored on the input node"
+    return r
+```
+Import new modules in `recongraph/transforms/__init__.py`. To add a new API key, add it to `KEYS` in `config.py`.
+⚙ Machines are defined once, as data, in `MACHINE_SPECS` in `recongraph/engine.py`. The CLI and the app both run
+those definitions, and a test checks that every transform a machine names exists.
+
+OTX and URLScan work without keys. Adding their (free) keys in ⚙ Settings raises their rate limits.
+
+Only investigate targets you own or are authorised to assess.
