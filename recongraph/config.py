@@ -33,6 +33,13 @@ def save(data: dict) -> None:
         clean["scope"] = [x.strip().lower() for x in items if x.strip() and not x.strip().startswith("#")]
     elif "scope" in load():
         clean["scope"] = load()["scope"]
+    if "group_threshold" in data:
+        try:
+            clean["group_threshold"] = max(5, min(500, int(data["group_threshold"])))
+        except (TypeError, ValueError):
+            pass
+    elif "group_threshold" in load():
+        clean["group_threshold"] = load()["group_threshold"]
     CONFIG_PATH.write_text(json.dumps(clean, indent=2))
     try:
         CONFIG_PATH.chmod(0o600)

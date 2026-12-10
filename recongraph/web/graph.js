@@ -37,6 +37,11 @@ const cy = cytoscape({
         "text-valign": "bottom", "text-margin-y": 5, "text-wrap": "ellipsis", "text-max-width": 160,
         "width": 30, "height": 30, "border-width": 2, "border-color": "#0f1218",
         "min-zoomed-font-size": 7 } },
+    { selector: "node[?group]", style: {  // collapsed group of same-type leaves
+        "background-color": "#1e293b", "shape": "round-rectangle", "border-color": "#64748b",
+        "border-width": 2, "border-style": "double", "width": 64, "height": 38,
+        "font-size": 11, "text-valign": "center", "text-margin-y": 0, "color": "#e2e8f0" } },
+    { selector: "node[?group][flagged > 0]", style: { "border-color": "#ef4444" } },
     { selector: "node[shot]", style: {    // URL node with a screenshot: show it as a larger thumbnail
         "background-image": "data(shot)", "background-fit": "cover", "background-image-opacity": 1,
         "shape": "round-rectangle", "width": 90, "height": 60 } },
@@ -182,14 +187,75 @@ function fanOut(source, nodes) {
   }));
 }
 
+/* ---------- grouping: collapse a parent's many same-type leaf children into one "+N" node ---------- */
+let GROUP_THRESHOLD = 25;        // offer to collapse when a parent gains more than this of one type
+let groupSeq = 0;
+// A group node has: data.group = true, data.gtype, data.gparent (source id), data.members (array of JSONs + edges).
+function leafChildrenByType(parentId, type) {
+  const p = cy.getElementById(parentId);
+  if (p.empty()) return cy.collection();
+  return p.outgoers("node").filter((n) =>
+    n.data("type") === type && !n.data("group") && n.outgoers("node").length === 0 && n.indegree() === 1);
+}
+function collapseGroup(parentId, type) {
+  const members = leafChildrenByType(parentId, type);
+  if (members.length < 2) return null;
+  snapshot();
+  const parent = cy.getElementById(parentId);
+  const id = `group:${parentId}:${type}:${++groupSeq}`;
+  const stored = members.map((n) => ({ node: n.json(), edges: n.connectedEdges().map((e) => e.json()) }));
+  const flagged = members.filter((n) => n.data("flag")).length;
+  const g = cy.add({ group: "nodes", position: { x: parent.position("x"), y: parent.position("y") },
+    data: { id, group: true, gtype: type, gparent: parentId, count: members.length, flagged,
+            members: stored, label: `+${members.length} ${type}${members.length > 1 ? "s" : ""}` +
+            (flagged ? ` (${flagged}⚑)` : ""), type } });
+  addEdge(parentId, id, `${members.length} ${type}s`);
+  members.remove();
+  fanOut(parent, g);
+  log(`Grouped ${members.length} ${type} nodes under ${parent.data("value")} — double-click to expand`, "ok");
+  updateCounts();
+  return g;
+}
+function expandGroup(g) {
+  if (!g.data("group")) return;
+  snapshot();
+  const parent = cy.getElementById(g.data("gparent"));
+  const restored = [];
+  cy.batch(() => {
+    g.data("members").forEach((m) => {
+      if (cy.getElementById(m.node.data.id).empty()) { cy.add(m.node); restored.push(cy.getElementById(m.node.data.id)); }
+    });
+    g.data("members").forEach((m) => m.edges.forEach((e) => {
+      if (cy.getElementById(e.data.source).nonempty() && cy.getElementById(e.data.target).nonempty()
+          && cy.getElementById(e.data.id).empty()) cy.add(e);
+    }));
+  });
+  g.remove();
+  cy.collection(restored).forEach((n) => setProps(n, n.data("props") || {}));
+  if (parent.nonempty()) fanOut(parent, cy.collection(restored));
+  log(`Expanded ${restored.length} ${g.data("gtype")} nodes`, "ok");
+  updateCounts();
+}
+function maybeAutoGroup(parentId, freshNodes) {
+  // after a fan-out, if one type now exceeds the threshold, collapse it automatically
+  const byType = {};
+  freshNodes.forEach((n) => { byType[n.data("type")] = (byType[n.data("type")] || 0) + 1; });
+  Object.keys(byType).forEach((type) => {
+    if (leafChildrenByType(parentId, type).length > GROUP_THRESHOLD) collapseGroup(parentId, type);
+  });
+}
+
 let renderModeTimer = null;
 function updateCounts() {
   clearTimeout(renderModeTimer);
   renderModeTimer = setTimeout(updateRenderMode, 500);
   const busy = pending.size + queue.length;
   if (!busy) { batchTotal = 0; batchDone = 0; }
-  $("counts").textContent = `${cy.nodes().length} entities · ${cy.edges().length} links` +
-    (busy ? ` · ${batchDone}/${batchTotal} done` : "");
+  const groups = cy.nodes("[?group]");
+  const hidden = groups.reduce((s, g) => s + (g.data("count") || 0), 0);
+  const real = cy.nodes().length - groups.length + hidden;
+  $("counts").textContent = `${real} entities · ${cy.edges().length} links` +
+    (hidden ? ` · ${hidden} grouped` : "") + (busy ? ` · ${batchDone}/${batchTotal} done` : "");
   $("stopBtn").hidden = !busy;
 }
 function stopAll() {
@@ -320,6 +386,7 @@ function onDone(payload) {
     });
   });
   fanOut(src, fresh);
+  maybeAutoGroup(src.id(), fresh);
   log(`${r.transform} on ${src.data("value")}: ${r.children.length} result(s), ${fresh.length} new` +
       (r.cachedAt ? ` (cached ${ago(r.cachedAt)} — Shift+click to refresh)` : ""),
       r.children.length || Object.keys(r.props || {}).length ? "ok" : "warn");
@@ -394,6 +461,19 @@ async function showDetails() {
   const sel = cy.nodes(":selected");
   if (sel.empty()) { $("details").hidden = true; $("empty").hidden = false; return; }
   const n = sel.last(), type = n.data("type");
+  if (n.data("group")) {
+    $("empty").hidden = true; $("details").hidden = false;
+    $("dType").textContent = "Group";
+    $("dValue").textContent = `${n.data("count")} ${n.data("gtype")} nodes` +
+      (n.data("flagged") ? ` · ${n.data("flagged")} flagged` : "");
+    $("dShot").hidden = true;
+    $("dProps").textContent = n.data("members").map((m) => m.node.data.value).slice(0, 200).join("\n");
+    $("dNotes").value = ""; $("dNotes").dataset.node = "";
+    const box = $("dTransforms"); box.innerHTML = "";
+    const b = document.createElement("button"); b.className = "tbtn"; b.textContent = "Expand group";
+    b.onclick = () => expandGroup(n); box.appendChild(b);
+    return;
+  }
   const sameType = sel.filter((x) => x.data("type") === type).length;
   const mult = sameType > 1 ? ` (×${sameType})` : "";
   $("empty").hidden = true; $("details").hidden = false;
@@ -554,13 +634,13 @@ let listTimer = null;
 function scheduleList() { if (!$("listView").hidden) { clearTimeout(listTimer); listTimer = setTimeout(renderList, 250); } }
 function renderList() {
   const sel = $("listType"), cur = sel.value;
-  const types = [...new Set(cy.nodes().map((n) => n.data("type")))].sort();
+  const types = [...new Set(cy.nodes("[!group]").map((n) => n.data("type")))].sort();
   sel.innerHTML = '<option value="">All types</option>' + types.map((t) =>
     `<option>${t}</option>`).join("");
   sel.value = types.includes(cur) ? cur : "";
   const q = $("listFilter").value.trim().toLowerCase(), onlyFlag = $("listFlagged").checked,
         onlyNew = $("listNew").checked;
-  const rows = cy.nodes().filter((n) => (!sel.value || n.data("type") === sel.value) &&
+  const rows = cy.nodes("[!group]").filter((n) => (!sel.value || n.data("type") === sel.value) &&
     (!onlyFlag || n.data("flag")) && (!onlyNew || n.hasClass("new")) &&
     (!q || n.data("value").toLowerCase().includes(q) || JSON.stringify(n.data("props") || {}).toLowerCase().includes(q)))
     .sort((a, b) => (b.data("flag") - a.data("flag")) || a.data("type").localeCompare(b.data("type")) ||
@@ -698,26 +778,41 @@ function hideCtx() { ctx.hidden = true; }
 cy.on("cxttap", "node", async (evt) => {
   const n = evt.target, type = n.data("type");
   if (!n.selected()) { cy.nodes().unselect(); n.select(); }
-  const ts = await transformsFor(type);
   ctx.innerHTML = "";
   const item = (label, fn) => { const d = document.createElement("div"); d.textContent = label;
     d.onclick = (e) => { hideCtx(); fn(e); }; ctx.appendChild(d); };
+  if (n.data("group")) {  // a collapsed group: just expand / delete
+    item(`Expand ${n.data("count")} ${n.data("gtype")} nodes`, () => expandGroup(n));
+    item("Delete group (and its hidden members)", () => { snapshot(); n.remove(); updateCounts(); });
+    positionCtx(evt); return;
+  }
+  const ts = await transformsFor(type);
   (MACHINES[type] || []).forEach(([label, fn]) => item(label, () => runMachine(fn, type)));
   if (MACHINES[type]) ctx.appendChild(document.createElement("hr"));
   ts.forEach((t) => item((t.needsKey ? "🔑 " : "") + t.name, (e) => runOnSelection(t.name, type, e.shiftKey)));
   if (ts.length) { item("▶ Run all free transforms", () => runAll(n)); ctx.appendChild(document.createElement("hr")); }
   if (type === "URL") item("📷 Take screenshot", () =>
     cy.nodes(":selected").filter((x) => x.data("type") === "URL").forEach(takeScreenshot));
+  // collapse: if this node has many same-type leaf children, offer to group each such type
+  const childTypes = {};
+  n.outgoers("node").forEach((c) => { if (!c.data("group") && c.outgoers("node").length === 0)
+    childTypes[c.data("type")] = (childTypes[c.data("type")] || 0) + 1; });
+  Object.entries(childTypes).filter(([, c]) => c >= 2).forEach(([t, c]) =>
+    item(`⊟ Group ${c} ${t} children`, () => collapseGroup(n.id(), t)));
   item("Copy value", () => navigator.clipboard.writeText(n.data("value")));
   item("Select neighbours", () => n.closedNeighborhood().select());
   if (cy.nodes(":selected").length === 2) item("Show path between the 2 selected", showPath);
   item("Select all of this type", () => cy.nodes(`[type = '${type}']`).select());
   item("Delete", removeSelected);
+  positionCtx(evt);
+});
+function positionCtx(evt) {
   const e = evt.originalEvent;
   ctx.style.left = Math.min(e.clientX, innerWidth - 360) + "px";
   ctx.hidden = false;
   ctx.style.top = Math.max(4, Math.min(e.clientY, innerHeight - ctx.offsetHeight - 8)) + "px";
-});
+}
+cy.on("dbltap", "node[?group]", (evt) => expandGroup(evt.target));
 cy.on("tap", hideCtx);
 document.addEventListener("click", (e) => { if (!ctx.contains(e.target)) hideCtx(); });
 
@@ -902,6 +997,9 @@ $("settingsBtn").onclick = () => bridge.getSettings((s) => {
     'Active ⚡ transforms only run on these. Empty = not restricted.</label>' +
     '<textarea id="scopeField" rows="4" spellcheck="false" placeholder="example.com\n203.0.113.0/24"></textarea>');
   $("scopeField").value = cfg.scope || "";
+  box.insertAdjacentHTML("beforeend", '<label>Auto-group result sets bigger than</label>' +
+    '<input id="groupField" type="number" min="5" max="500" step="5">');
+  $("groupField").value = cfg.group_threshold || GROUP_THRESHOLD;
   Object.entries(cfg.labels).forEach(([k, label]) => {
     box.insertAdjacentHTML("beforeend", `<label></label><input type="password" data-key="${k}" spellcheck="false">`);
     box.querySelectorAll("label")[box.querySelectorAll("label").length - 1].textContent = label;
@@ -914,6 +1012,8 @@ $("saveSettings").onclick = () => {
   const data = {};
   document.querySelectorAll("#keyFields input").forEach((i) => { data[i.dataset.key] = i.value; });
   data.scope = $("scopeField").value;
+  const gt = parseInt($("groupField").value, 10);
+  if (gt >= 5) { GROUP_THRESHOLD = gt; data.group_threshold = gt; }
   bridge.saveSettings(JSON.stringify(data));
   $("modal").hidden = true;
   log("Settings saved", "ok");
@@ -934,6 +1034,7 @@ if (typeof QWebChannel === "undefined") {
     bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });
     bridge.screenshotDone.connect(onScreenshot);
     bridge.machineSpecs((sp) => buildMachines(JSON.parse(sp)));
+    bridge.getSettings((s) => { const gt = JSON.parse(s).group_threshold; if (gt >= 5) GROUP_THRESHOLD = gt; });
     bridge.pluginStatus((s) => {
       const p = JSON.parse(s);
       p.loaded.forEach(([f, st]) => log(st === "ok" ? `Plugin loaded: ${f}` : `Plugin ${f} failed: ${st}`, st === "ok" ? "ok" : "err"));

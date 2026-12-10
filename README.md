@@ -1,4 +1,4 @@
-# ReconGraph v0.9
+# ReconGraph v0.10
 
 [![CI](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml/badge.svg)](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
@@ -94,6 +94,18 @@ keys, connection strings with passwords, `DB_PASSWORD=...` and so on) are flagge
   usable credential. Open the file on GitHub to see the full match.
 - Placeholders (`changeme`, `${API_KEY}`) and references (`settings.DB_PASSWORD`, `getenv(...)`) are ignored.
 - GitHub allows about 10 code searches a minute, so one domain takes roughly 45 seconds.
+
+## Grouping large result sets
+
+When a transform adds many same-type children to one node (more than 25 by default), they collapse into a single
+**+N** group node, so a domain with 300 subdomains stays readable. The group shows the count and how many members are
+flagged (red border if any).
+
+- **Double-click** a group to expand it; double-click behaviour and the context menu also offer expand/collapse.
+- **Right-click** any node → **⊟ Group N … children** to collapse manually, or a group → **Expand**.
+- Grouped members are hidden from the graph and the Entities list but still counted ("… · N grouped") and saved with
+  the investigation.
+- The threshold is in ⚙ Settings (*Auto-group result sets bigger than*).
 
 ## Website screenshots
 

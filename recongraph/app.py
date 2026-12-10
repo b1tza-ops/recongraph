@@ -106,6 +106,7 @@ class Bridge(QObject):
         vals = config.load()
         return json.dumps({"values": {k: v for k, v in vals.items() if k in config.KEYS},
                            "scope": "\n".join(config.scope()), "labels": config.KEYS,
+                           "group_threshold": vals.get("group_threshold"),
                            "path": str(config.CONFIG_PATH)})
 
     @Slot(result=str)

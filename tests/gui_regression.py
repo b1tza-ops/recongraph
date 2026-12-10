@@ -221,6 +221,33 @@ def s_github_check():
 
 
 @step(300)
+def s_group_setup():
+    # low threshold + a fresh domain whose subdomain lookup returns many children -> auto-group
+    js("GROUP_THRESHOLD = 5; cy.elements().remove();"
+       "addMany('grp.test').then(() => { cy.getElementById('Domain:grp.test').select();"
+       " runTransform(cy.getElementById('Domain:grp.test'), 'To subdomains (cert logs)'); }); null")
+
+
+@step(1200)
+def s_group_collapsed():
+    js_check("many children auto-collapsed into one group node",
+             "cy.nodes('[?group]').length === 1 && cy.nodes('[?group]').first().data('count') >= 10")
+    js_check("grouped members are hidden from the graph",
+             "cy.nodes(\"[type = 'Domain']\").filter(n => !n.data('group') && n.data('value') !== 'grp.test').length === 0")
+    js_check("counts show grouped total", "/grouped/.test($('counts').innerText)")
+    js("expandGroup(cy.nodes('[?group]').first()); null")
+
+
+@step(600)
+def s_group_expanded():
+    js_check("expanding restores the members and removes the group",
+             "cy.nodes('[?group]').length === 0 && cy.nodes(\"[type = 'Domain']\").length >= 11")
+    # restore an acme.test context for later steps without wiping the graph (autosave needs >10 nodes)
+    js("GROUP_THRESHOLD = 25;"
+       "addMany('acme.test').then(() => { cy.nodes().unselect(); cy.getElementById('Domain:acme.test').select(); }); null")
+
+
+@step(300)
 def s_screenshot():
     js("addMany('https://acme.test/').then(() => { cy.nodes().unselect(); "
        "cy.getElementById('URL:https://acme.test').select(); takeScreenshot(cy.getElementById('URL:https://acme.test')); }); null")
