@@ -1074,7 +1074,7 @@ $("externalImportBtn").onclick = () => {
   const target = $("externalTarget").value.trim();
   if (!target) { $("externalStatus").textContent = "Enter an authorised origin."; return; }
   $("externalImportBtn").disabled = true;
-  bridge.externalImport(target, (raw) => {
+  bridge.externalImport(target, $("externalSource").value, (raw) => {
     $("externalImportBtn").disabled = false;
     const result = JSON.parse(raw);
     if (result.cancelled) return;
