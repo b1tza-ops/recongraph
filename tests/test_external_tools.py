@@ -220,3 +220,76 @@ def test_gobuster_keeps_observed_path_and_skips_authority_references(tmp_path, m
     result = ext.import_gobuster(report, "https://example.test")
     assert [entity.value for entity, _ in result.children] == ["https://example.test/docs/../archive"]
     assert result.props["external_import"]["skipped"] == 1
+
+
+GOBUSTER_V3 = """\
+===============================================================
+Gobuster v3.6
+===============================================================
+[+] Url:                     http://shop.test
+===============================================================
+/index.php            (Status: 200) [Size: 10918]
+/admin                (Status: 301) [Size: 312] [--> http://shop.test/admin/]
+/images               (Status: 301) [Size: 313] [--> http://shop.test/images/]
+/.htaccess            (Status: 403) [Size: 277]
+/login                (Status: 302) [Size: 0] [--> /login/]
+===============================================================
+Finished
+===============================================================
+"""
+
+
+def test_gobuster_v3_redirect_lines_are_imported(tmp_path, monkeypatch):
+    """Regression: lines ending in '[--> target]' (every 301/302) used to be dropped."""
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "shop.test")
+    report = tmp_path / "gobuster.txt"
+    report.write_text(GOBUSTER_V3, encoding="utf-8")
+    result = ext.import_gobuster(report, "http://shop.test")
+    found = {e.value: e.props for e, _ in result.children}
+    assert set(found) == {"http://shop.test/index.php", "http://shop.test/admin", "http://shop.test/images",
+                          "http://shop.test/.htaccess", "http://shop.test/login"}
+    assert found["http://shop.test/admin"]["http_status"] == 301
+    assert found["http://shop.test/admin"]["redirect"] == "http://shop.test/admin/"
+    assert found["http://shop.test/login"]["redirect"] == "/login/"
+    assert found["http://shop.test/index.php"]["response_size"] == 10918
+    assert "redirect" not in found["http://shop.test/index.php"]
+
+
+def test_gobuster_expanded_mode_full_urls(tmp_path, monkeypatch):
+    """gobuster -e prints full URLs; same-origin ones import, other origins are still skipped."""
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "shop.test")
+    report = tmp_path / "expanded.txt"
+    report.write_text("http://shop.test/docs (Status: 200) [Size: 40]\n"
+                      "http://shop.test/old (Status: 301) [Size: 1] [--> http://shop.test/old/]\n"
+                      "http://evil.test/docs (Status: 200) [Size: 40]\n"
+                      "https://shop.test/tls (Status: 200) [Size: 40]\n", encoding="utf-8")
+    result = ext.import_gobuster(report, "http://shop.test")
+    assert sorted(e.value for e, _ in result.children) == ["http://shop.test/docs", "http://shop.test/old"]
+    assert result.props["external_import"]["skipped"] == 2
+
+
+def test_ffuf_keeps_size_redirect_and_content_type(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "shop.test")
+    report = tmp_path / "ffuf.json"
+    report.write_text(json.dumps({"results": [
+        {"input": {"FUZZ": "admin"}, "url": "http://shop.test/admin", "status": 301, "length": 312, "words": 20,
+         "lines": 10, "content-type": "text/html; charset=iso-8859-1", "redirectlocation": "http://shop.test/admin/"},
+        {"url": "http://shop.test/api", "status": 200, "length": 57, "content-type": "application/json",
+         "redirectlocation": ""},
+        {"url": "http://shop.test/bad", "status": 200, "length": -5, "content-type": "x\x1b[31m" * 10,
+         "redirectlocation": "http://shop.test/\n" + "a" * 5000}]}), encoding="utf-8")
+    found = {e.value: e.props for e, _ in ext.import_ffuf(report, "http://shop.test").children}
+    assert found["http://shop.test/admin"]["redirect"] == "http://shop.test/admin/"
+    assert found["http://shop.test/admin"]["response_size"] == 312
+    assert found["http://shop.test/api"]["content_type"] == "application/json"
+    assert "redirect" not in found["http://shop.test/api"]  # empty redirect isn't stored
+    bad = found["http://shop.test/bad"]  # hostile extras are dropped, the observation itself is kept
+    assert not {"response_size", "redirect", "content_type"} & set(bad)
+
+
+def test_gobuster_redirect_to_ipv6_target(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECONGRAPH_SCOPE", "shop.test")
+    report = tmp_path / "v6.txt"
+    report.write_text("/x (Status: 302) [Size: 0] [--> http://[2001:db8::1]/x/]\n", encoding="utf-8")
+    [(entity, _)] = ext.import_gobuster(report, "http://shop.test").children
+    assert entity.props["redirect"] == "http://[2001:db8::1]/x/"

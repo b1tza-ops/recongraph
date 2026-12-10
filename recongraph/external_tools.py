@@ -52,7 +52,14 @@ def _ffuf_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[ReportRo
     return payload["results"]
 
 
-_GOBUSTER_LINE = re.compile(r"(/(?!/)[^\s]*)\s+\(Status:\s*([0-9]{3})\)(?:\s+\[Size:\s*[0-9]+\])?")
+# Gobuster v2/v3 "dir" lines, optionally with the full URL (-e) and a redirect target:
+#   /admin (Status: 301) [Size: 312] [--> http://host/admin/]
+#   http://host/docs (Status: 200) [Size: 40]
+# A leading "//" (authority reference to another host) is still rejected.
+_GOBUSTER_LINE = re.compile(
+    r"(?P<path>(?:https?://[^\s/?#\\]+)?/(?!/)[^\s]*)\s+\(Status:\s*(?P<status>[0-9]{3})\)"
+    r"(?:\s+\[Size:\s*(?P<size>[0-9]+)\])?"
+    r"(?:\s+\[-->\s*(?P<redirect>\S+)\])?")  # \S+ backtracks, so IPv6 "[::1]" redirects work
 
 
 def _gobuster_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[ReportRow]:
@@ -74,9 +81,14 @@ def _gobuster_rows(raw: bytes, target: str, checkpoint: Checkpoint) -> list[Repo
         row = None
         match = _GOBUSTER_LINE.fullmatch(line)
         if match:
-            reported_path, status = match.groups()
-            if not any(char in reported_path for char in "?#\\"):
-                row = {"url": prefix + reported_path, "status": int(status)}
+            reported = match["path"]
+            if not any(char in reported for char in "?#\\"):
+                # full URLs (-e) keep their own origin; _normalise drops any that don't match the target
+                row = {"url": reported if "://" in reported else prefix + reported, "status": int(match["status"])}
+                if match["size"] is not None:
+                    row["size"] = int(match["size"])
+                if match["redirect"]:
+                    row["redirect"] = match["redirect"]
         rows.append(row)
     return rows
 
@@ -159,6 +171,33 @@ def _read_report(path: str | Path) -> bytes:
     return raw
 
 
+MAX_EXTRA_TEXT = 2048
+
+
+def _clean_text(value) -> str | None:
+    """Optional report text (redirect target, content type): kept only if short and free of control chars."""
+    if not isinstance(value, str) or not value or len(value) > MAX_EXTRA_TEXT:
+        return None
+    if any(unicodedata.category(char) in ("Cc", "Cs") for char in value):
+        return None
+    return value
+
+
+def _extras(row: dict) -> dict:
+    """Response details both tools report (ffuf: length/redirectlocation/content-type; Gobuster: size/redirect)."""
+    out = {}
+    size = row.get("size", row.get("length"))
+    if type(size) is int and 0 <= size <= 2**40:
+        out["response_size"] = size
+    redirect = _clean_text(row.get("redirect", row.get("redirectlocation")))
+    if redirect:
+        out["redirect"] = redirect
+    content_type = _clean_text(row.get("content-type"))
+    if content_type and len(content_type) <= 200:
+        out["content_type"] = content_type
+    return out
+
+
 def _normalise(rows, target, source, origin, scope, update):
     if len(rows) > MAX_RESULTS:
         raise ValueError("Report exceeds result limit")
@@ -187,7 +226,7 @@ def _normalise(rows, target, source, origin, scope, update):
             else:
                 seen.add(identity)
                 result.add("URL", entity.value, f"observed in {source.upper()} report",
-                           external_source=source, http_status=status, verification="unverified")
+                           external_source=source, http_status=status, verification="unverified", **_extras(row))
         if index % 128 == 0 or index == len(rows):
             update("Validating observations", index, len(rows))
     result.props["external_import"] = {

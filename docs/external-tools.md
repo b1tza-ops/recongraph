@@ -5,7 +5,7 @@ ReconGraph inventories external binaries on PATH and imports saved reports throu
 | Tool | Supported format |
 | --- | --- |
 | FFUF | JSON with a top-level `results` array containing `url` and `status` |
-| Gobuster | Directory-mode text with a path and HTTP status, optionally followed by a size |
+| Gobuster | Directory-mode text (v2/v3): path or full URL (`-e`), HTTP status, optional size and redirect (`[--> …]`) |
 | Nmap, WhatWeb, testssl.sh, Trivy, Gitleaks | PATH inventory |
 
 ## Import a report
@@ -20,7 +20,7 @@ RECONGRAPH_SCOPE=example.test recongraph-cli external import-ffuf report.json --
 RECONGRAPH_SCOPE=example.test recongraph-cli external import-gobuster report.txt --target https://example.test -o investigation.json
 ```
 
-Use `--graph saved.json` to import into a saved investigation, `--report review.html` for a combined HTML report, or `--csv entities.csv` to export entities. Use Ctrl+C during CLI parsing to cancel before graph output. The app checks scheme, host, and effective port against the target origin, and also checks each URL against configured scope. It skips credential-bearing URLs, query strings, fragments, malformed entries, and Gobuster redirect annotations. Reports are capped at 10 MiB and 10,000 records. HTTP response status alone cannot establish a vulnerability.
+Use `--graph saved.json` to import into a saved investigation, `--report review.html` for a combined HTML report, or `--csv entities.csv` to export entities. Use Ctrl+C during CLI parsing to cancel before graph output. The app checks scheme, host, and effective port against the target origin, and also checks each URL against configured scope. It skips credential-bearing URLs, query strings, fragments, malformed entries, and full URLs on a different origin. Redirect targets (Gobuster `[--> …]`, FFUF `redirectlocation`) are kept only as a `redirect` property on the observed path, never imported as entities, so a redirect to another site never enters the graph. Response size and content type are kept as properties too. Reports are capped at 10 MiB and 10,000 records. HTTP response status alone cannot establish a vulnerability.
 
 ## Replay a local lab report
 
