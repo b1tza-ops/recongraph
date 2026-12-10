@@ -316,7 +316,8 @@ setInterval(() => {                            // watchdog: never leave a node s
 /* ---------- undo ---------- */
 function snapshot() {
   dirty = true;
-  undoStack.push(cy.elements().jsons());
+  // Cytoscape's element JSON can share nested data with the live graph.
+  undoStack.push(structuredClone(cy.elements().jsons()));
   const cap = cy.elements().length > 3000 ? 8 : cy.elements().length > BIG ? 15 : 40;
   while (undoStack.length > cap) undoStack.shift();
 }
@@ -1049,6 +1050,211 @@ $("fitBtn").onclick = () => cy.fit(undefined, 40);
 $("deleteBtn").onclick = removeSelected;
 $("linkBtn").onclick = linkSelected;
 $("undoBtn").onclick = undo;
+function refreshExternalHistory() {
+  bridge.externalHistory((raw) => {
+    const result = JSON.parse(raw);
+    $("externalHistory").textContent = result.error || (result.rows.length
+      ? result.rows.map(r => r.imported_at + " · " + r.source + " · " + r.accepted
+        + " accepted / " + r.skipped + " skipped / " + r.duplicates + " duplicates").join("\n")
+      : "No recorded imports.");
+  });
+}
+let externalBusy = false, externalCancelled = false;
+$("externalBtn").onclick = () => {
+  if (!bridge) return;
+  $("externalStatus").textContent = "";
+  $("externalDialog").showModal();
+  refreshExternalHistory();
+  bridge.externalInventory((raw) => {
+    const select = $("externalSource");
+    const previous = select.value;
+    const inventory = $("externalInventory");
+    select.replaceChildren();
+    const tools = JSON.parse(raw);
+    fillTable(inventory, tools.map(tool => [tool.name, tool.installed ? "Installed" : "Missing", tool.report_format || "—"]));
+    for (const tool of tools) {
+      if (tool.report_format) select.add(new Option(tool.report_format, tool.name));
+    }
+    if ([...select.options].some(option => option.value === previous)) select.value = previous;
+    $("externalImportBtn").disabled = !select.value;
+  });
+};
+
+function setExternalBusy(busy) {
+  externalBusy = busy;
+  $("externalImportBtn").disabled = busy;
+  $("externalTarget").disabled = busy;
+  $("externalSource").disabled = busy;
+  $("externalCloseBtn").disabled = busy;
+  $("externalCancelBtn").hidden = !busy;
+  $("externalCancelBtn").disabled = false;
+  $("externalProgress").hidden = !busy;
+}
+
+$("externalCloseBtn").onclick = () => $("externalDialog").close();
+$("externalDialog").addEventListener("cancel", (event) => {
+  if (externalBusy) event.preventDefault();
+});
+$("externalCancelBtn").onclick = () => {
+  externalCancelled = true;
+  $("externalCancelBtn").disabled = true;
+  $("externalStatus").textContent = "Cancelling import…";
+  bridge.cancelExternalImport();
+};
+$("externalImportBtn").onclick = () => {
+  if (!bridge || externalBusy) return;
+  const target = $("externalTarget").value.trim();
+  if (!target) {
+    $("externalStatus").textContent = "Enter an authorised origin.";
+    return;
+  }
+  const source = $("externalSource").value;
+  externalCancelled = false;
+  $("externalProgress").removeAttribute("value");
+  $("externalStatus").textContent = "Choose a report file…";
+  setExternalBusy(true);
+  bridge.externalImport(target, source);
+};
+
+function onExternalProgress(stage, done, total) {
+  if (!externalBusy || externalCancelled) return;
+  const progress = $("externalProgress");
+  if (total > 0) {
+    progress.max = total;
+    progress.value = done;
+  } else {
+    progress.removeAttribute("value");
+  }
+  $("externalStatus").textContent = total ? `${stage} · ${done} / ${total}` : stage;
+}
+
+function onExternalDone(raw) {
+  if (!externalBusy) return;
+  setExternalBusy(false);
+  const result = JSON.parse(raw);
+  if (result.cancelled || externalCancelled) {
+    $("externalStatus").textContent = "Import cancelled.";
+    return;
+  }
+  if (result.error) {
+    $("externalStatus").textContent = result.error;
+    return;
+  }
+  snapshot();
+  try {
+    const importedIds = new Set([result.root.id, ...result.children.map(child => child.entity.id)]);
+    const groups = new Set(allEntityData()
+      .filter(entry => entry.group && importedIds.has(entry.data.id))
+      .map(entry => entry.group));
+    groups.forEach(group => expandGroup(group, { quiet: true }));
+    cy.batch(() => {
+      const root = addEntity(result.root).node;
+      for (const child of result.children) {
+        const node = addEntity(child.entity, root.position()).node;
+        if (node.id() !== root.id()) addEdge(root.id(), node.id(), child.label);
+      }
+    });
+    layout();
+    updateCounts();
+    const { accepted, skipped, duplicates } = result.summary;
+    const msg = `${accepted} observations imported. ${skipped} skipped, ${duplicates} duplicates.`;
+    $("externalStatus").textContent = msg;
+    log(msg, "ok");
+    bridge.recordExternalImport(JSON.stringify(result.summary), (raw) => {
+      const saved = JSON.parse(raw);
+      if (saved.error) log(saved.error, "warn");
+      refreshExternalHistory();
+    });
+  } catch (e) {
+    undo();
+    $("externalStatus").textContent = "Import failed: " + e.message;
+  }
+}
+
+function fillTable(body, values) {
+  body.replaceChildren();
+  for (const cells of values) {
+    const row = body.insertRow();
+    for (const value of cells) row.insertCell().textContent = value;
+  }
+}
+
+let dashboardCategoryTitles = {};
+function renderDashboard(data) {
+  $("dashboardStatus").textContent = data.error || "";
+  $("dashboardContent").hidden = Boolean(data.error);
+  if (data.error) return;
+  const a = data.assessment;
+  $("dashboardEntities").textContent = a.entities;
+  $("dashboardCategories").textContent = a.categories.length;
+  $("dashboardObservations").textContent = a.unverified_observations;
+  $("dashboardNoFindings").hidden = a.categories.length > 0;
+  $("dashboardFindings").hidden = !a.categories.length;
+  fillTable($("dashboardFindingRows"), a.categories.map(row => [row.title, row.affected_entities, row.remediation]));
+  $("dashboardBrief").value = data.brief;
+  dashboardCategoryTitles = data.category_titles;
+  renderDashboardHistory(data);
+  $("dashboardSaveBtn").disabled = false;
+}
+
+function formatUtc(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+function renderDashboardHistory({ history, history_error }) {
+  const hasImports = Boolean(history?.recent.length);
+  const hasAssessments = Boolean(history?.assessments.length);
+  $("dashboardHistoryStatus").textContent = history_error || (hasImports || hasAssessments ? "" : "No saved activity.");
+  $("dashboardHistoryTables").hidden = !hasImports;
+  $("dashboardSnapshots").hidden = !hasAssessments;
+  if (!history) return;
+  fillTable($("dashboardImportTotals"), history.by_tool.map(row => [
+    row.source, row.imports, row.accepted, row.skipped, row.duplicates
+  ]));
+  fillTable($("dashboardImportRows"), history.recent.map(row => [
+    formatUtc(row.imported_at), row.source, row.accepted, row.skipped, row.duplicates
+  ]));
+  fillTable($("dashboardSnapshotRows"), history.assessments.map(row => {
+    const findings = Object.entries(row.findings);
+    const counts = findings.map(([id, count]) => `${dashboardCategoryTitles[id] || id} (${count})`).join(", ");
+    return [formatUtc(row.saved_at), row.entities, row.unverified_observations, counts || "—"];
+  }));
+}
+
+let dashboardRequest = 0;
+$("dashboardBtn").onclick = () => {
+  if (!bridge) return;
+  const request = ++dashboardRequest;
+  $("dashboardStatus").textContent = "Reading current graph…";
+  $("dashboardContent").hidden = true;
+  $("dashboardSaveBtn").disabled = true;
+  $("dashboardDialog").showModal();
+  bridge.securityDashboard(graphJson(), (raw) => {
+    if (request === dashboardRequest) renderDashboard(JSON.parse(raw));
+  });
+};
+$("dashboardSaveBtn").onclick = () => {
+  const request = dashboardRequest;
+  $("dashboardSaveBtn").disabled = true;
+  bridge.saveAssessmentSnapshot((raw) => {
+    if (request !== dashboardRequest) return;
+    const data = JSON.parse(raw);
+    $("dashboardStatus").textContent = data.error || "Assessment snapshot saved.";
+    if (data.error) {
+      $("dashboardSaveBtn").disabled = false;
+      return;
+    }
+    renderDashboardHistory(data);
+    $("dashboardHistoryDetails").open = true;
+  });
+};
+$("dashboardCloseBtn").onclick = () => $("dashboardDialog").close();
+$("dashboardSelectBrief").onclick = () => {
+  $("dashboardBrief").focus();
+  $("dashboardBrief").select();
+};
+
 const FILE_ACTIONS = {
   open: () => bridge.openGraph(),
   save: () => { bridge.saveGraph(graphJson()); },
@@ -1077,6 +1283,7 @@ $("filter").addEventListener("input", (e) => {
   hits.addClass("hit");
 });
 document.addEventListener("keydown", (e) => {
+  if ($("externalDialog").open || $("dashboardDialog").open) return;
   if (!$("modal").hidden) { if (e.key === "Escape") $("modal").hidden = true; return; }
   if (!$("palette").hidden) return;
   if (e.key === "k" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPalette(); return; }
@@ -1137,6 +1344,8 @@ if (typeof QWebChannel === "undefined") {
     bridge.compareLoaded.connect(onCompare);
     bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });
     bridge.screenshotDone.connect(onScreenshot);
+    bridge.externalProgress.connect(onExternalProgress);
+    bridge.externalDone.connect(onExternalDone);
     bridge.machineSpecs((sp) => buildMachines(JSON.parse(sp)));
     bridge.getSettings((s) => { const gt = JSON.parse(s).group_threshold; if (gt >= 5) GROUP_THRESHOLD = gt; });
     bridge.pluginStatus((s) => {

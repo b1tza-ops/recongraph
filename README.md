@@ -37,6 +37,12 @@ recongraph-cli diff old.json new.json
 ```
 Graph files from the CLI open in the app (they're laid out automatically), and the reverse works too.
 
+### External reports and defensive triage
+
+Use **External tools** to inspect tool availability and import saved FFUF or Gobuster reports. Open
+**Dashboard** to review findings, recommended fixes, and import history. The CLI also supports
+synthetic report replay and defensive AI analysis. [External tools and assessment guide](docs/external-tools.md)
+
 ### Monitoring (cron)
 
 `monitor` scans fresh (no cache), compares against the last run, prints what changed and updates the state

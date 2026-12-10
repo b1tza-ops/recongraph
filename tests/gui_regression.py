@@ -19,7 +19,7 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from recongraph import app as appmod  # noqa: E402
-from recongraph import report  # noqa: E402
+from recongraph import external_tools, import_history, report  # noqa: E402
 from recongraph.model import REGISTRY, TransformResult  # noqa: E402
 
 
@@ -381,6 +381,122 @@ def s_legend():
     js_check("legend lists every entity type", "!$('legend').hidden && "
              "$('legend').querySelectorAll('.legrow').length === Object.keys(STYLE).length")
     js("$('legendBtn').click(); null")
+
+
+@step(300)
+def s_external_open():
+    path = os.path.join(TMP, "external-report.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("/dashboard-lab (Status: 403) [Size: 40]\n")
+    appmod.QFileDialog.getOpenFileName = staticmethod(lambda *args: (path, ""))
+    js("""(() => {
+      const parent = addEntity({type: 'URL', value: 'https://acme.test'}).node;
+      for (const slug of ['dashboard-lab', 'other-grouped']) {
+        const child = addEntity({type: 'URL', value: 'https://acme.test/' + slug, props: {notes: 'Preserve me'}}).node;
+        addEdge(parent.id(), child.id(), 'existing discovery');
+      }
+      collapseGroup(parent.id(), 'URL');
+      $('externalBtn').click();
+      $('externalTarget').value = 'https://acme.test';
+    })()""")
+
+
+@step(400)
+def s_external_import():
+    js_check("tool registry populates report formats and inventory",
+             "$('externalSource').options.length === 2 && $('externalInventory').rows.length === 7")
+    js("$('externalSource').value = 'gobuster'; $('externalImportBtn').click(); null")
+
+
+@step(1200)
+def s_external_cancel_setup():
+    js_check("report import adds an unverified graph observation",
+             "cy.getElementById('URL:https://acme.test/dashboard-lab').data('props').verification === 'unverified'")
+    js_check("import merges existing grouped entities and preserves their notes and links",
+             """(() => {
+               const id = 'URL:https://acme.test/dashboard-lab';
+               const matches = allEntityData().filter(entry => entry.data.id === id);
+               return matches.length === 1 && matches[0].data.props.notes === 'Preserve me' &&
+                 matches[0].node.incomers('edge').some(edge => edge.data('label') === 'existing discovery');
+             })()""")
+    check("successful desktop import records history", len(import_history.recent()) == 1)
+
+    def wait_for_cancel(*args, progress, cancelled):
+        from concurrent.futures import CancelledError
+
+        progress("Validating observations", 128, 300)
+        deadline = time.monotonic() + 10
+        while not cancelled() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if cancelled():
+            raise CancelledError()
+        raise TimeoutError("GUI did not cancel the report import")
+
+    external_tools.import_report = wait_for_cancel
+    js("$('externalImportBtn').click(); null")
+
+
+@step(500)
+def s_external_cancel():
+    js_check("import shows row progress", "$('externalProgress').value === 128 && !$('externalCancelBtn').hidden")
+    js("$('externalCancelBtn').click(); null")
+
+
+@step(700)
+def s_dashboard_open():
+    js_check("cancelled import returns to idle",
+             "$('externalStatus').textContent === 'Import cancelled.' && $('externalProgress').hidden")
+    check("cancelled import does not record history", len(import_history.recent()) == 1)
+    js("$('externalCloseBtn').click(); $('dashboardBtn').click(); null")
+
+
+@step(500)
+def s_dashboard_check():
+    js_check("dashboard shows unverified count, remediation, and separate import history",
+             "$('dashboardObservations').textContent === '1' && $('dashboardFindingRows').rows.length > 0 && "
+             "$('dashboardImportRows').rows.length === 1 && $('dashboardFindingRows').textContent.includes('remove DNS')")
+    js_check("AI brief excludes graph identifiers and notes",
+             "$('dashboardBrief').value.includes('affected_entities_by_category') && "
+             "!$('dashboardBrief').value.includes('acme.test') && !$('dashboardBrief').value.includes('dashboard-lab')")
+    js("$('dashboardSaveBtn').click(); null")
+
+
+@step(700)
+def s_dashboard_saved():
+    js_check("dashboard saves a snapshot and displays historical finding counts",
+             "$('dashboardSnapshotRows').rows.length === 1 && $('dashboardHistoryDetails').open && "
+             "$('dashboardSnapshotRows').textContent.includes('Mail authentication issues') && "
+             "$('dashboardStatus').textContent === 'Assessment snapshot saved.'")
+    check("assessment snapshot persisted separately from report import", len(import_history.overview()["assessments"]) == 1
+          and len(import_history.recent()) == 1)
+    js("$('dashboardCloseBtn').click(); undo(); null")
+
+
+@step(300)
+def s_external_undo():
+    js_check("undo restores the collapsed group from before the import",
+             """(() => {
+               const matches = allEntityData().filter(entry => entry.data.id === 'URL:https://acme.test/dashboard-lab');
+               return matches.length === 1 && !!matches[0].group && !matches[0].data.props.external_source;
+             })()""")
+
+
+@step(300)
+def s_damaged_history_open():
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(import_history.HISTORY_PATH)) as db, db:
+        db.execute("UPDATE assessments SET findings = 'null'")
+    js("$('dashboardBtn').click(); null")
+
+
+@step(500)
+def s_damaged_history_check():
+    js_check("damaged history leaves the current dashboard available",
+             "!$('dashboardContent').hidden && $('dashboardObservations').textContent === '0' && "
+             "$('dashboardHistoryStatus').textContent === 'Local assessment history unavailable'")
+    js("$('dashboardCloseBtn').click(); null")
 
 
 @step(500)

@@ -221,6 +221,84 @@ def cmd_run(args):
         indent=2, default=str))
 
 
+def cmd_external_inventory(args):
+    from .external_tools import installed_tools, tool_inventory
+    print(json.dumps(tool_inventory() if args.details else installed_tools(), indent=2))
+
+
+def cmd_external_history(args):
+    from . import import_history
+    if args.clear:
+        import_history.clear()
+    print(json.dumps(import_history.recent(args.limit), indent=2))
+
+
+def cmd_assessment(args):
+    from . import assessment, import_history
+    import sqlite3
+
+    try:
+        graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
+        summary = assessment.summarize(graph)
+    except (ValueError, TypeError, KeyError, AttributeError) as ex:
+        sys.exit(f"recongraph-cli: unable to assess graph: {ex}")
+    if args.local_model is not None:
+        from .local_analysis import analyze
+
+        try:
+            print(analyze(summary, args.local_model))
+        except ValueError as ex:
+            sys.exit(f"recongraph-cli: {ex}")
+    elif args.brief:
+        print(assessment.analysis_brief(summary))
+    else:
+        payload = {"assessment": summary}
+        if args.save:
+            try:
+                import_history.record_assessment(summary)
+            except (OSError, sqlite3.Error):
+                sys.exit("recongraph-cli: unable to save assessment snapshot")
+            payload["saved"] = True
+        try:
+            payload["history"] = import_history.overview()
+        except (OSError, sqlite3.Error):
+            payload["history_error"] = "Local assessment history unavailable"
+        print(json.dumps(payload, indent=2))
+
+
+def cmd_external_lab(args):
+    from .external_tools import LAB_TARGET, apply_import, replay_lab
+
+    result = replay_lab(args.source)
+    graph = Graph()
+    apply_import(graph, LAB_TARGET, result)
+    print(json.dumps(result.props["external_import"]))
+    write_outputs(graph, args)
+
+
+def cmd_external_import(args):
+    from .external_tools import apply_import, import_report
+    def show_progress(stage, done, total):
+        detail = f" ({done}/{total})" if total else ""
+        print(f"{stage}{detail}", file=sys.stderr)
+
+    try:
+        result = import_report(args.source, args.input, args.target,
+                               progress=show_progress if args.progress else None)
+        graph = Graph.load(args.graph) if args.graph else Graph()
+        apply_import(graph, args.target, result)
+    except (ValueError, TypeError, KeyError) as ex:
+        sys.exit(f"recongraph-cli: external import failed: {ex}")
+    print(json.dumps(result.props["external_import"]))
+    write_outputs(graph, args)
+    from . import import_history
+    import sqlite3
+    try:
+        import_history.record(result.props["external_import"])
+    except (OSError, sqlite3.Error):
+        print("Warning: unable to record local import history", file=sys.stderr)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="recongraph-cli", description="ReconGraph headless OSINT scanner")
     p.add_argument("--version", action="version", version=f"ReconGraph {__version__}")
@@ -273,6 +351,39 @@ def main(argv=None):
     sp.add_argument("target")
     sp.add_argument("-t", "--type", choices=ENTITY_TYPES)
     sp.set_defaults(func=cmd_run)
+
+    sp = sub.add_parser("assessment", help="summarise defensive findings from a saved graph")
+    sp.add_argument("graph", help="saved ReconGraph JSON")
+    analysis = sp.add_mutually_exclusive_group()
+    analysis.add_argument("--save", action="store_true", help="save this assessment's counts in local history")
+    analysis.add_argument("--brief", action="store_true", help="print an aggregate-only AI brief for manual review")
+    analysis.add_argument("--local-model", metavar="MODEL", help="request defensive advice from a local Ollama model")
+    sp.set_defaults(func=cmd_assessment)
+
+    sp = sub.add_parser("external", help="inspect installed tools or import existing reports offline")
+    ext = sp.add_subparsers(dest="external_command", required=True)
+    inventory = ext.add_parser("inventory", help="list available external binaries without running them")
+    inventory.add_argument("--details", action="store_true", help="show supported report formats")
+    inventory.set_defaults(func=cmd_external_inventory)
+    history = ext.add_parser("history", help="show local report import history")
+    history.add_argument("--limit", type=int, default=50)
+    history.add_argument("--clear", action="store_true", help="delete local import history")
+    history.set_defaults(func=cmd_external_history)
+    from .external_tools import REPORT_ADAPTERS
+    lab = ext.add_parser("replay-lab", help="replay a bundled synthetic report into a new graph")
+    lab.add_argument("source", choices=list(REPORT_ADAPTERS))
+    lab.add_argument("-o", "--output", required=True, help="save the lab graph")
+    lab.set_defaults(func=cmd_external_lab)
+    for source in REPORT_ADAPTERS:
+        imp = ext.add_parser("import-" + source, help="import an existing " + source + " report")
+        imp.add_argument("input", help="existing report file")
+        imp.add_argument("--target", required=True, help="explicit scoped HTTP(S) origin")
+        imp.add_argument("--graph", help="existing graph to merge into")
+        imp.add_argument("-o", "--output", required=True, help="save graph JSON")
+        imp.add_argument("--report", help="save HTML report")
+        imp.add_argument("--csv", help="save CSV of entities")
+        imp.add_argument("--progress", action="store_true", help="show import progress on stderr")
+        imp.set_defaults(func=cmd_external_import, source=source)
 
     from . import plugins
     plugins.load_plugins()

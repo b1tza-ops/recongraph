@@ -6,8 +6,9 @@ import re
 import os
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
 import shutil
@@ -37,6 +38,9 @@ class Bridge(QObject):
     compareLoaded = Signal(str)
     monitorsChanged = Signal(str)   # monitor list changed / a run finished
     screenshotDone = Signal(str, str, str)   # url, dataUrl, error
+    externalProgress = Signal(str, int, int)
+    externalDone = Signal(str)
+    _externalFinished = Signal(str)
     _finished = Signal(str, bool)  # internal: worker thread -> GUI thread
     _monitorResult = Signal(str, str)  # internal: scheduler thread -> GUI thread
 
@@ -44,6 +48,10 @@ class Bridge(QObject):
         super().__init__()
         self.window = window
         self.pool = ThreadPoolExecutor(max_workers=8)
+        self._external_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="report-import")
+        self._external_cancel: Event | None = None
+        self._assessment_summary: dict | None = None
+        self._externalFinished.connect(self._finishExternalImport)
         self._finished.connect(self._relay)
         self._monitorResult.connect(self._onMonitorResult)
         self.monitors = monitor.MonitorManager(
@@ -55,6 +63,122 @@ class Bridge(QObject):
     @Slot(str, bool)
     def _relay(self, payload: str, ok: bool):
         (self.transformDone if ok else self.transformFailed).emit(payload)
+
+    @Slot(result=str)
+    def externalInventory(self) -> str:
+        from .external_tools import tool_inventory
+        return json.dumps(tool_inventory())
+
+    @Slot(result=str)
+    def externalHistory(self) -> str:
+        import sqlite3
+        from . import import_history
+        try:
+            return json.dumps({"rows": import_history.recent(20)})
+        except (OSError, sqlite3.Error):
+            return json.dumps({"error": "Local import history unavailable"})
+
+    @Slot(str, result=str)
+    def securityDashboard(self, payload: str) -> str:
+        import sqlite3
+        from . import assessment, import_history
+
+        self._assessment_summary = None
+        try:
+            summary = assessment.summarize(json.loads(payload))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return json.dumps({"error": "Unable to read the current graph"})
+        self._assessment_summary = summary
+        data = {"assessment": summary, "brief": assessment.analysis_brief(summary),
+                "category_titles": {category.id: category.title for category in assessment.CATEGORIES}}
+        try:
+            data["history"] = import_history.overview()
+        except (OSError, sqlite3.Error):
+            data["history_error"] = "Local assessment history unavailable"
+        return json.dumps(data)
+
+    @Slot(result=str)
+    def saveAssessmentSnapshot(self) -> str:
+        import sqlite3
+        from . import import_history
+
+        if self._assessment_summary is None:
+            return json.dumps({"error": "Open the dashboard to prepare an assessment snapshot"})
+        try:
+            import_history.record_assessment(self._assessment_summary)
+        except (OSError, sqlite3.Error):
+            return json.dumps({"error": "Unable to save assessment snapshot"})
+        self._assessment_summary = None
+        try:
+            return json.dumps({"history": import_history.overview()})
+        except (OSError, sqlite3.Error):
+            return json.dumps({"history_error": "Local assessment history unavailable"})
+
+    @Slot(str, result=str)
+    def recordExternalImport(self, payload: str) -> str:
+        import sqlite3
+        from . import import_history
+        try:
+            import_history.record(json.loads(payload))
+            return json.dumps({"ok": True})
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+            return json.dumps({"error": "Unable to record import history"})
+
+    @Slot(str, str)
+    def externalImport(self, target: str, source: str):
+        from .external_tools import CATALOG
+
+        if self._external_cancel is not None:
+            return
+        tool = CATALOG.get(source)
+        if tool is None or tool.report is None:
+            self.externalDone.emit(json.dumps({"error": "Unsupported report format"}))
+            return
+        cancelled = Event()
+        self._external_cancel = cancelled
+        path, _ = QFileDialog.getOpenFileName(self.window, "Import report", "", tool.report.file_filter)
+        if not path or cancelled.is_set():
+            self._finishExternalImport(json.dumps({"cancelled": True}))
+            return
+        self._external_pool.submit(self._readExternalImport, target, source, path, cancelled)
+
+    def _readExternalImport(self, target: str, source: str, path: str, cancelled: Event):
+        from .external_tools import import_report
+
+        try:
+            result = import_report(source, path, target, progress=self.externalProgress.emit,
+                                   cancelled=cancelled.is_set)
+            response = {"root": Entity("URL", target, result.props).to_dict(),
+                        "children": [{"entity": e.to_dict(), "label": label}
+                                     for e, label in result.children],
+                        "summary": result.props["external_import"]}
+        except CancelledError:
+            response = {"cancelled": True}
+        except OSError:
+            response = {"error": "Unable to read report file"}
+        except (ValueError, TypeError) as ex:
+            response = {"error": str(ex)}
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Report import failed")
+            response = {"error": "Unable to import report"}
+        self._externalFinished.emit(json.dumps(response))
+
+    @Slot(str)
+    def _finishExternalImport(self, payload: str):
+        if self._external_cancel is not None and self._external_cancel.is_set():
+            payload = json.dumps({"cancelled": True})
+        self._external_cancel = None
+        self.externalDone.emit(payload)
+
+    @Slot()
+    def cancelExternalImport(self):
+        if self._external_cancel is not None:
+            self._external_cancel.set()
+
+    def closeExternalImports(self):
+        self.cancelExternalImport()
+        self._external_pool.shutdown(wait=False, cancel_futures=True)
 
     @Slot(result=str)
     def entityTypes(self) -> str:
@@ -334,6 +458,7 @@ class MainWindow(QMainWindow):
         self._closing = True
 
         self.bridge.monitors.stop()
+        self.bridge.closeExternalImports()
 
         def save_and_close(graph_json):
             try:

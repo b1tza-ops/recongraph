@@ -88,14 +88,18 @@ def test_retry_after_and_5xx_retry(server):
     assert get_json(f"{server}/flaky") == {"ok": 3}
 
 
-def test_readable_errors(server):
+def test_readable_errors(server, monkeypatch):
     with pytest.raises(NotFound):
         get(f"{server}/missing")
     with pytest.raises(NetworkError, match="check the API key"):
         get(f"{server}/unauth?key=SECRET")
     with pytest.raises(NetworkError, match="isn't JSON"):
         get_json(f"{server}/html")
-    with pytest.raises(NetworkError, match="can't resolve|can't reach") as ex:
+    def dns_error(url, **kwargs):
+        raise common.requests.ConnectionError(f"NameResolutionError for {url}")
+
+    monkeypatch.setattr(common._session, "get", dns_error)
+    with pytest.raises(NetworkError, match="can't resolve") as ex:
         get("https://no-such-host.invalid/x?apikey=SECRET", retries=0, timeout=3)
     assert "SECRET" not in str(ex.value)
 
