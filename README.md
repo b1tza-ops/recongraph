@@ -83,6 +83,14 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
   who runs its DNS, its email and its hosting, and points out things like *"DNS is on Cloudflare but the site
   isn't behind Cloudflare's proxy, so its real IP address is public"*. Click a **link** to have the relationship
   explained (what an A, NS or MX record means). Raw data is one click away under *Technical detail*.
+- **Everyday shortcuts**: **Ctrl+F** finds an entity (Enter jumps match to match, opening groups if needed).
+  **Ctrl+C** copies the selected values, and **Ctrl+V** on the graph adds a pasted list. **Ctrl+Shift+Z** or
+  **Ctrl+Y** redoes. **Drag a file onto the window** to open an investigation, add a target list, or import an
+  ffuf/Gobuster report (you only enter the target). Press **?** for every shortcut.
+- **Hover** any node for a one-line explanation. The panel shows each entity's **Source**: which transform,
+  import or person added it, and when.
+- **Files**: the window title shows the open investigation (with • for unsaved changes). Ctrl+S saves to it
+  directly, Ctrl+Shift+S saves as, and File ▾ lists recent files.
 - **Icons**: every entity type has its own icon (globe = domain, server = IP, envelope = email…). Press **?** in the toolbar for the legend.
 - **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, possible takeover, poor email security).
   **Yellow glow** = has your notes.

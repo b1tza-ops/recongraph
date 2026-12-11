@@ -10,14 +10,14 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QUrl, Signal, Slot
 import shutil
 import subprocess
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QWidget
 
 from . import cache, config, monitor, plugins, report
 from .csvexport import graph_to_csv
@@ -35,6 +35,8 @@ class Bridge(QObject):
     transformFailed = Signal(str)
     graphLoaded = Signal(str)
     listImported = Signal(str)
+    fileState = Signal(str)   # {"name", "saved", "error", "recent"} after open/save/new
+    reportDropped = Signal(str)  # {"source", "name"}: a report was dropped, ask for its target
     compareLoaded = Signal(str)
     monitorsChanged = Signal(str)   # monitor list changed / a run finished
     screenshotDone = Signal(str, str, str)   # url, dataUrl, error
@@ -53,6 +55,8 @@ class Bridge(QObject):
         self._assessment_summary: dict | None = None
         self._externalFinished.connect(self._finishExternalImport)
         self._finished.connect(self._relay)
+        self.current_path: Path | None = None
+        self._dropped_report: tuple[str, str] | None = None  # (source, path) waiting for a target
         self._monitorResult.connect(self._onMonitorResult)
         self.monitors = monitor.MonitorManager(
             on_result=lambda mid, res: self._monitorResult.emit(mid, json.dumps(res, default=str)))
@@ -136,7 +140,11 @@ class Bridge(QObject):
             return
         cancelled = Event()
         self._external_cancel = cancelled
-        path, _ = QFileDialog.getOpenFileName(self.window, "Import report", "", tool.report.file_filter)
+        dropped, self._dropped_report = self._dropped_report, None
+        if dropped and dropped[0] == source:  # a report dropped onto the window: no file dialog needed
+            path = dropped[1]
+        else:
+            path, _ = QFileDialog.getOpenFileName(self.window, "Import report", "", tool.report.file_filter)
         if not path or cancelled.is_set():
             self._finishExternalImport(json.dumps({"cancelled": True}))
             return
@@ -370,17 +378,93 @@ class Bridge(QObject):
 
     @Slot(str)
     def saveGraph(self, graph_json: str):
-        path, _ = QFileDialog.getSaveFileName(self.window, "Save investigation",
-                                              "investigation.rgraph.json", "ReconGraph (*.json)")
-        if path:
-            Path(path).write_text(graph_json, encoding="utf-8")
+        """Ctrl+S: save to the open file, or ask for a name if there isn't one yet."""
+        self._save(graph_json, ask=self.current_path is None)
+
+    @Slot(str)
+    def saveGraphAs(self, graph_json: str):
+        self._save(graph_json, ask=True)
+
+    def _save(self, graph_json: str, ask: bool):
+        path = self.current_path
+        if ask:
+            start = str(path) if path else "investigation.rgraph.json"
+            chosen, _ = QFileDialog.getSaveFileName(self.window, "Save investigation", start, "ReconGraph (*.json)")
+            if not chosen:
+                return
+            path = Path(chosen)
+        try:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(graph_json, encoding="utf-8")
+            tmp.replace(path)  # atomic: a failed save never leaves a half-written investigation
+        except OSError as ex:
+            self._file_state(error=f"Couldn't save {path.name}: {ex.strerror or ex}")
+            return
+        self.current_path = path
+        self._file_state(saved=True)
 
     @Slot()
     def openGraph(self):
         path, _ = QFileDialog.getOpenFileName(self.window, "Open investigation", "",
                                               "ReconGraph (*.json)")
         if path:
-            self.graphLoaded.emit(Path(path).read_text(encoding="utf-8"))
+            self.openPath(path)
+
+    @Slot(str)
+    def openPath(self, path: str):
+        """Open a saved investigation (from the dialog, recent files or drag and drop)."""
+        p = Path(path)
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as ex:
+            self._file_state(error=f"Couldn't open {p.name}: {getattr(ex, 'strerror', None) or ex}")
+            return
+        if not looks_like_investigation(text):
+            # never make a foreign file "current": Ctrl+S would overwrite it with the graph
+            self._file_state(error=f"Couldn't open {p.name}: it isn't a ReconGraph investigation")
+            return
+        self.current_path = p
+        self.graphLoaded.emit(text)
+        self._file_state(saved=True)
+
+    def handleDroppedPaths(self, paths: list[str]):
+        """Files dropped onto the window: open investigations, stage reports for import, add lists."""
+        for path in paths:
+            kind, text = classify_drop(path)
+            name = Path(path).name
+            if kind == "investigation":
+                self.openPath(path)
+            elif kind in ("ffuf", "gobuster"):
+                self._dropped_report = (kind, path)
+                self.reportDropped.emit(json.dumps({"source": kind, "name": name}))
+            elif kind == "list":
+                self.listImported.emit(text)
+            else:
+                self._file_state(error=f"Couldn't use {name}: {kind}")
+
+    @Slot()
+    def clearDroppedReport(self):
+        self._dropped_report = None
+
+    @Slot()
+    def newFile(self):
+        self.current_path = None
+        self._file_state(saved=True)
+
+    @Slot(str)
+    def setTitle(self, title: str):
+        self.window.setWindowTitle(title[:200])
+
+    def _file_state(self, saved: bool = False, error: str = ""):
+        if self.current_path is not None and saved:
+            remember_recent(self.current_path)
+        self.fileState.emit(json.dumps({
+            "name": self.current_path.name if self.current_path else "", "saved": saved, "error": error,
+            "recent": [{"path": str(p), "name": p.name} for p in recent_files()]}))
+
+    @Slot()
+    def requestFileState(self):
+        self._file_state(saved=True)
 
     @Slot(str)
     def autosave(self, graph_json: str):
@@ -402,7 +486,9 @@ class Bridge(QObject):
 
     @Slot()
     def restoreAutosave(self):
+        self.current_path = None  # restored work isn't in any file yet
         self.graphLoaded.emit(AUTOSAVE.read_text(encoding="utf-8"))
+        self._file_state(saved=False)
 
     @Slot()
     def importList(self):
@@ -424,6 +510,96 @@ class Bridge(QObject):
             Path(path).write_bytes(base64.b64decode(data_url.split(",", 1)[1]))
 
 
+RECENT = DATA_DIR / "recent.json"
+MAX_RECENT = 8
+
+
+MAX_DROP_BYTES = 10 * 1024 * 1024
+
+
+def classify_drop(path: str) -> tuple[str, str]:
+    """('investigation' | 'ffuf' | 'gobuster' | 'list' | <reason it can't be used>, text)."""
+    p = Path(path)
+    try:
+        if not p.is_file():
+            return "it isn't a file", ""
+        if p.stat().st_size > MAX_DROP_BYTES:
+            return "it's larger than 10 MB", ""
+        raw = p.read_bytes()
+    except OSError as ex:
+        return f"can't read it ({ex.strerror or ex})", ""
+    if b"\x00" in raw[:8192]:
+        return "it looks like a binary file, not text", ""
+    text = raw.decode("utf-8", "replace")
+    if looks_like_investigation(text):
+        return "investigation", text
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("results"), list):
+        return "ffuf", text
+    from .external_tools import _GOBUSTER_LINE
+    if any(_GOBUSTER_LINE.fullmatch(line.strip()) for line in text.splitlines()[:5000] if "(Status:" in line):
+        return "gobuster", text
+    if data is not None:
+        return "it's JSON but not an investigation or an ffuf report", ""
+    return "list", text
+
+
+def looks_like_investigation(text: str) -> bool:
+    try:
+        g = json.loads(text)
+    except ValueError:
+        return False
+    els = g.get("elements") if isinstance(g, dict) else None
+    return isinstance(els, dict) and isinstance(els.get("nodes", []), list) and isinstance(els.get("edges", []), list)
+
+
+def recent_files() -> list[Path]:
+    try:
+        items = json.loads(RECENT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [Path(p) for p in items if isinstance(p, str) and Path(p).is_file()][:MAX_RECENT]
+
+
+def remember_recent(path: Path) -> None:
+    items = [str(path.resolve())] + [str(p) for p in recent_files() if p.resolve() != path.resolve()]
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        RECENT.write_text(json.dumps(items[:MAX_RECENT]), encoding="utf-8")
+    except OSError:
+        pass
+
+
+class DropFilter(QObject):
+    def __init__(self, bridge, parent=None):
+        super().__init__(parent)
+        self.bridge = bridge
+
+    def attach(self, view):
+        for w in [view.focusProxy(), *view.findChildren(QWidget)]:
+            if w is not None:
+                w.installEventFilter(self)
+
+    @staticmethod
+    def _paths(event):
+        md = event.mimeData()
+        return [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md and md.hasUrls() else []
+
+    def eventFilter(self, obj, event):
+        et = event.type()
+        if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove) and self._paths(event):
+            event.acceptProposedAction()
+            return True
+        if et == QEvent.Type.Drop and self._paths(event):
+            event.acceptProposedAction()
+            self.bridge.handleDroppedPaths(self._paths(event))
+            return True
+        return False
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -438,6 +614,11 @@ class MainWindow(QMainWindow):
         self.view.page().setWebChannel(self.channel)
         self.view.load(QUrl.fromLocalFile(str(WEB_DIR / "index.html")))
         self.setCentralWidget(self.view)
+        # Catch file drops in Qt (where the real path is known). Without this Chromium would navigate
+        # the app's page to the dropped file. Chromium's input widget only exists once the page loads.
+        self._drops = DropFilter(self.bridge, self)
+        self.view.installEventFilter(self._drops)
+        self.view.loadFinished.connect(lambda _ok: self._drops.attach(self.view))
         self._closing = False
         self.tray = None
         icon = QIcon(str(Path(__file__).resolve().parent / "icon.svg"))

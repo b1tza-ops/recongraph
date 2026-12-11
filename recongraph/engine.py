@@ -3,6 +3,7 @@ Graphs are saved in the same JSON format as the desktop app, so either can open 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -158,6 +159,9 @@ class Engine:
             ent = c["entity"]
             existed = ent["id"] in self.g.nodes
             cid = self.g.add(ent["type"], ent["value"], ent.get("props"))
+            if not existed:  # provenance, same fields the desktop app records
+                self.g.nodes[cid]["props"].setdefault("found_by", f"{name} on {n['value']}")
+                self.g.nodes[cid]["props"].setdefault("found_at", datetime.now(timezone.utc).isoformat())
             if c["label"] is not None:
                 self.g.link(nid, cid, c["label"])
             if not existed:

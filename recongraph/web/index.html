@@ -13,6 +13,7 @@
 <body>
 <header id="toolbar">
   <span class="brand">ReconGraph</span>
+  <span id="fileName" class="filename">Untitled investigation</span>
   <select id="newType" title="Entity type"></select>
   <input id="newValue" placeholder="example.com, 1.2.3.4 … (paste many at once)" spellcheck="false">
   <button id="addBtn" class="primary">Add</button>
@@ -24,10 +25,13 @@
   <button id="fitBtn" title="Fit to screen (F)">Fit</button>
   <button id="deleteBtn" title="Delete selected (Del)">Delete</button>
   <button id="linkBtn" title="Link two selected nodes">Link</button>
-  <button id="undoBtn" title="Undo (Ctrl+Z)">Undo</button>
+  <button id="undoBtn" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+  <button id="redoBtn" class="icon" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" aria-label="Redo">↷</button>
   <span class="sep"></span>
   <select id="fileSel" title="File">
-    <option value="">File ▾</option><option value="open">Open… (Ctrl+O)</option><option value="save">Save… (Ctrl+S)</option>
+    <option value="">File ▾</option><option value="open">Open… (Ctrl+O)</option><option value="save">Save (Ctrl+S)</option>
+    <option value="saveas">Save as… (Ctrl+Shift+S)</option>
+    <optgroup id="recentGroup" label="Recent" hidden></optgroup>
     <option value="import">Import list…</option><option value="new">New investigation</option>
     <option value="compare">Compare with saved…</option><option value="clearcache">Clear results cache</option>
     <option disabled>──────────</option>
@@ -37,9 +41,10 @@
   <button id="dashboardBtn" title="Review defensive findings and import history">Dashboard</button>
   <button id="settingsBtn" title="API keys">⚙</button>
   <button id="palBtn" title="Command palette (Ctrl+K)">⌘K</button>
-  <button id="legendBtn" title="Icon legend">?</button>
+  <button id="legendBtn" title="Legend and keyboard shortcuts (?)">?</button>
   <span class="sep"></span>
-  <input id="filter" placeholder="Highlight…" spellcheck="false">
+  <input id="filter" placeholder="Find… (Ctrl+F)" spellcheck="false" title="Type to highlight · Enter: next match · Shift+Enter: previous · Esc: clear">
+  <span id="findCount" class="findcount"></span>
   <button id="stopBtn" class="danger" title="Cancel queued work (Ctrl+.)" hidden>■ Stop</button>
   <span id="counts"></span>
 </header>
@@ -67,6 +72,7 @@
     <div id="details" hidden>
       <div class="ptype" id="dType"></div>
       <div class="pvalue" id="dValue"></div>
+      <div class="pfound" id="dFound"></div>
       <div id="dShot" class="dshot" hidden></div>
       <div id="dExplain" class="explain" hidden>
         <div class="ex-what"></div>
@@ -92,6 +98,7 @@
 
 <footer id="log"></footer>
 <div id="ctx" hidden></div>
+<div id="tip" class="tip" hidden></div>
 <div id="palette" hidden><div class="pbox">
   <input id="palInput" placeholder="Type a command or transform…  (↑↓ Enter, Shift+Enter = skip cache)" spellcheck="false">
   <div id="palList"></div></div></div>

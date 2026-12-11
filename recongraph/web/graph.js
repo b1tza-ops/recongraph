@@ -22,7 +22,7 @@ let batchTotal = 0, batchDone = 0;            // progress of the current burst o
 const JOB_TIMEOUT_MS = 180000;                // a job still running after this is given up on
 const pending = new Map();   // jobId -> { nodeId, resolve }
 const queue = [];            // waiting jobs
-const undoStack = [];
+const undoStack = [], redoStack = [];
 
 if (typeof cytoscapeFcose !== "undefined") cytoscape.use(cytoscapeFcose);
 const BIG = 1000;  // above this many elements, trade visual niceties for speed
@@ -129,7 +129,8 @@ function onScreenshot(url, dataUrl, error) {
   if (node.selected()) showDetails();
 }
 
-function addEntity(ent, near) {
+// origin: how this entity was first found ("To subdomains (cert logs) on acme.test", "added by you"…)
+function addEntity(ent, near, origin) {
   const id = ent.id || entityId(ent.type, ent.value);
   let node = cy.getElementById(id);
   if (node.nonempty()) {
@@ -141,7 +142,9 @@ function addEntity(ent, near) {
   node = cy.add({ group: "nodes", position: pos,
     data: { id, type: ent.type, value: ent.value, label: ent.value, props: {},
             icon: ICONS[ent.type] || null } });
-  setProps(node, ent.props || {});
+  const props = { ...(ent.props || {}) };
+  if (origin && !props.found_by) { props.found_by = origin; props.found_at = new Date().toISOString(); }
+  setProps(node, props);
   return { node, isNew: true };
 }
 
@@ -340,20 +343,66 @@ setInterval(() => {                            // watchdog: never leave a node s
 }, 5000);
 
 /* ---------- undo ---------- */
-function snapshot() {
-  dirty = true;
-  // Cytoscape's element JSON can share nested data with the live graph.
-  undoStack.push(structuredClone(cy.elements().jsons()));
-  const cap = cy.elements().length > 3000 ? 8 : cy.elements().length > BIG ? 15 : 40;
-  while (undoStack.length > cap) undoStack.shift();
+let unsaved = false;  // changed since last save/open (window title shows •)
+let currentFile = "";  // name of the open investigation file ("" = not saved yet)
+let recentFiles = [];
+function updateTitle() {
+  const name = currentFile || "Untitled investigation";
+  if (bridge) bridge.setTitle(`${unsaved ? "• " : ""}${name} — ReconGraph`);
+  $("fileName").textContent = name + (unsaved ? " •" : "");
+  $("fileName").title = unsaved ? "Unsaved changes (autosaved every 20 s; Ctrl+S saves to the file)" : "All changes saved";
 }
-function undo() {
+function onFileState(raw) {
+  const st = JSON.parse(raw);
+  if (st.error) { log(st.error, "err"); return; }
+  currentFile = st.name;
+  unsaved = !st.saved;
+  if (st.saved && st.name) log(`Saved/opened ${st.name}`, "ok");
+  recentFiles = st.recent || [];
+  const grp = $("recentGroup");
+  grp.replaceChildren(...recentFiles.map((f, i) => new Option(f.name, `recent:${i}`)));  // names as text only
+  grp.hidden = !recentFiles.length;
+  updateTitle();
+}
+function markDirty() {
+  dirty = true;  // autosave
+  if (!unsaved) { unsaved = true; updateTitle(); }
+}
+function graphState() {
+  // Cytoscape's element JSON can share nested data with the live graph.
+  return structuredClone(cy.elements().jsons());
+}
+function historyCap() {
+  return cy.elements().length > 3000 ? 8 : cy.elements().length > BIG ? 15 : 40;
+}
+function snapshot() {
+  markDirty();
+  undoStack.push(graphState());
+  while (undoStack.length > historyCap()) undoStack.shift();
+  redoStack.length = 0;  // a new change starts a new branch: nothing left to redo
+}
+function restoreState(state) {
+  cy.elements().remove();
+  cy.add(state);
+  cy.nodes().removeClass("busy");
+  markDirty();
+  updateCounts(); showDetails();
+}
+// internal = recovering from a failed load/import: that broken state must not become a "redo"
+function undo({ internal = false } = {}) {
   const snap = undoStack.pop();
   if (!snap) return log("Nothing to undo", "warn");
-  cy.elements().remove();
-  cy.add(snap);
-  cy.nodes().removeClass("busy");
-  updateCounts(); showDetails();
+  if (!internal) {
+    redoStack.push(graphState());
+    while (redoStack.length > historyCap()) redoStack.shift();
+  }
+  restoreState(snap);
+}
+function redo() {
+  const next = redoStack.pop();
+  if (!next) return log("Nothing to redo", "warn");
+  undoStack.push(graphState());
+  restoreState(next);
 }
 function removeSelected() {
   const sel = cy.$(":selected");
@@ -435,7 +484,7 @@ function onDone(payload) {
   const fresh = [];
   cy.batch(() => {
     r.children.forEach(({ entity, label }) => {
-      const { node, isNew } = addEntity(entity, src.position());
+      const { node, isNew } = addEntity(entity, src.position(), `${r.transform} on ${src.data("value")}`);
       if (isNew) fresh.push(node);
       if (label !== null && node.id() !== src.id()) addEdge(src.id(), node.id(), label);
     });
@@ -601,6 +650,8 @@ async function showDetails() {
   $("empty").hidden = true; $("details").hidden = false;
   $("dType").textContent = type + (sel.length > 1 ? `  ·  ${sel.length} selected` : "");
   $("dValue").textContent = n.data("value");
+  const fp = n.data("props") || {};
+  $("dFound").textContent = fp.found_by ? `Source: ${fp.found_by}` + (fp.found_at ? ` · ${shortTime(fp.found_at)}` : "") : "";
   const { notes, screenshot, ...rest } = n.data("props") || {};
   $("dProps").textContent = JSON.stringify(rest, null, 2);
   // built with DOM properties, never HTML: node values come from outside (URLs, imports, shared files)
@@ -682,7 +733,7 @@ function loadGraphText(s) {
   try {
     cy.add(g.elements);
   } catch (e) {               // should not happen after validation, but never leave the user with nothing
-    undo();
+    undo({ internal: true });
     return log(`Can't open file: ${e.message} — your graph was left as it was`, "err");
   }
   cy.nodes().removeClass("busy").forEach((n) => {
@@ -880,7 +931,10 @@ function showPath() {
   log(`Path (${res.distance} hop${res.distance === 1 ? "" : "s"}): ` +
       res.path.nodes().map((n) => n.data("value")).join(" → ") + "   (Esc to clear)", "ok");
 }
-function clearHighlights() { cy.elements().removeClass("path dim hit"); $("filter").value = ""; }
+function clearHighlights() {
+  cy.elements().removeClass("path dim hit");
+  $("filter").value = ""; $("findCount").textContent = ""; findMatches = []; findIdx = -1;
+}
 
 /* ---------- command palette (Ctrl+K) ---------- */
 let palItems = [], palIdx = 0;
@@ -912,7 +966,8 @@ async function buildCommands() {
    ["Export HTML report…", "report"], ["Export CSV…", "csv"], ["Export PNG…", "png"],
    ["Clear results cache", "clearcache"], ["Settings / API keys", "settings"]].forEach(([l, a]) =>
     cmds.push({ label: l, run: FILE_ACTIONS[a] }));
-  cmds.push({ label: "Fit graph", run: () => cy.fit(undefined, 40) }, { label: "Undo", run: undo },
+  cmds.push({ label: "Fit graph", run: () => cy.fit(undefined, 40) }, { label: "Undo (Ctrl+Z)", run: () => undo() },
+            { label: "Redo (Ctrl+Shift+Z)", run: redo },
             { label: "Stop all running work (Ctrl+.)", run: stopAll });
   return cmds;
 }
@@ -1071,7 +1126,7 @@ function layout() {
     roots: cy.nodes().filter((n) => n.indegree() === 0) });
   runLayout(opts);
 }
-async function addMany(text, typeOverride) {
+async function addMany(text, typeOverride, origin = "added by you") {
   // Python decides types and canonical values, so the app and CLI always agree
   const { entities: ents, skipped } = await new Promise((res) =>
     bridge.prepareEntities(text, typeOverride || "Auto", (s) => res(JSON.parse(s))));
@@ -1081,7 +1136,7 @@ async function addMany(text, typeOverride) {
   snapshot();
   const added = [];
   cy.batch(() => ents.forEach((ent) => {
-    const { node, isNew } = addEntity(ent);
+    const { node, isNew } = addEntity(ent, undefined, origin);
     if (isNew) added.push(node);
   }));
   cy.nodes().unselect();
@@ -1103,6 +1158,7 @@ function addFromInput() {
 function newInvestigation() {
   if (cy.nodes().length && !confirm("Clear the graph and start a new investigation? (Undo can bring it back)")) return;
   snapshot(); cy.elements().remove(); updateCounts(); showDetails();
+  bridge.newFile();  // the next Ctrl+S asks for a new file name
 }
 function linkSelected() {
   const sel = cy.nodes(":selected");
@@ -1135,7 +1191,8 @@ $("layoutSel").onchange = layout;
 $("fitBtn").onclick = () => cy.fit(undefined, 40);
 $("deleteBtn").onclick = removeSelected;
 $("linkBtn").onclick = linkSelected;
-$("undoBtn").onclick = undo;
+$("undoBtn").onclick = () => undo();
+$("redoBtn").onclick = redo;
 function refreshExternalHistory() {
   bridge.externalHistory((raw) => {
     const result = JSON.parse(raw);
@@ -1145,7 +1202,15 @@ function refreshExternalHistory() {
       : "No recorded imports.");
   });
 }
-let externalBusy = false, externalCancelled = false;
+let externalBusy = false, externalCancelled = false, pendingDropSource = null;
+function onReportDropped(raw) {
+  const { source, name } = JSON.parse(raw);
+  pendingDropSource = source;
+  if (!$("externalDialog").open) $("externalBtn").click();
+  else $("externalSource").value = source;
+  $("externalStatus").textContent = `Dropped ${name} (${source}). Enter the site it was run against, then Import.`;
+  $("externalTarget").focus();
+}
 $("externalBtn").onclick = () => {
   if (!bridge) return;
   $("externalStatus").textContent = "";
@@ -1157,11 +1222,13 @@ $("externalBtn").onclick = () => {
     const inventory = $("externalInventory");
     select.replaceChildren();
     const tools = JSON.parse(raw);
+    const wanted = pendingDropSource;
     fillTable(inventory, tools.map(tool => [tool.name, tool.installed ? "Installed" : "Missing", tool.report_format || "—"]));
     for (const tool of tools) {
       if (tool.report_format) select.add(new Option(tool.report_format, tool.name));
     }
     if ([...select.options].some(option => option.value === previous)) select.value = previous;
+    if (wanted && [...select.options].some(option => option.value === wanted)) select.value = wanted;
     $("externalImportBtn").disabled = !select.value;
   });
 };
@@ -1178,6 +1245,10 @@ function setExternalBusy(busy) {
 }
 
 $("externalCloseBtn").onclick = () => $("externalDialog").close();
+// a dropped report only applies to this dialog session
+$("externalDialog").addEventListener("close", () => {
+  if (pendingDropSource) { pendingDropSource = null; bridge.clearDroppedReport(); }
+});
 $("externalDialog").addEventListener("cancel", (event) => {
   if (externalBusy) event.preventDefault();
 });
@@ -1236,11 +1307,12 @@ function onExternalDone(raw) {
     let root = null;
     const fresh = [];
     cy.batch(() => {
-      const added = addEntity(result.root);
+      const added = addEntity(result.root, undefined, "target of a report import");
       root = added.node;
       if (added.isNew && cy.nodes().length > 1) root.position(freeSpotNear(root.position(), new Set([root.id()])));
       for (const child of result.children) {
-        const { node, isNew } = addEntity(child.entity, root.position());
+        const { node, isNew } = addEntity(child.entity, root.position(),
+                                          `imported from ${String(result.summary.source || "a").toUpperCase()} report`);
         if (isNew) fresh.push(node);
         if (node.id() !== root.id()) addEdge(root.id(), node.id(), child.label);
       }
@@ -1262,7 +1334,7 @@ function onExternalDone(raw) {
       refreshExternalHistory();
     });
   } catch (e) {
-    undo();
+    undo({ internal: true });
     $("externalStatus").textContent = "Import failed: " + e.message;
   }
 }
@@ -1354,6 +1426,7 @@ $("dashboardSelectBrief").onclick = () => {
 const FILE_ACTIONS = {
   open: () => bridge.openGraph(),
   save: () => { bridge.saveGraph(graphJson()); },
+  saveas: () => { bridge.saveGraphAs(graphJson()); },
   import: () => bridge.importList(),
   new: newInvestigation,
   png: () => bridge.exportPng(cy.png({ full: true, scale: 2, bg: "#0f1218" })),
@@ -1365,35 +1438,150 @@ const FILE_ACTIONS = {
   palette: () => openPalette(),
   settings: () => $("settingsBtn").click(),
 };
-$("fileSel").onchange = (e) => { const a = e.target.value; e.target.value = ""; if (FILE_ACTIONS[a]) FILE_ACTIONS[a](); };
-$("filter").addEventListener("input", (e) => {
-  const q = e.target.value.trim().toLowerCase();
+$("fileSel").onchange = (e) => {
+  const a = e.target.value; e.target.value = "";
+  if (a.startsWith("recent:")) { const f = recentFiles[+a.slice(7)]; if (f) bridge.openPath(f.path); return; }
+  if (FILE_ACTIONS[a]) FILE_ACTIONS[a]();
+};
+/* ---------- find (Ctrl+F): highlight matches, Enter / Shift+Enter jumps between them ---------- */
+let findMatches = [], findIdx = -1;
+function shortTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+               : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " +
+                 d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function runFind() {
+  const q = $("filter").value.trim().toLowerCase();
   cy.elements().removeClass("dim hit");
-  if (!q) return;
-  const hits = cy.nodes().filter((n) => n.data("group")
-    ? (n.data("members") || []).some((m) => (m.node.data.value || "").toLowerCase().includes(q) ||
-        JSON.stringify(m.node.data.props || {}).toLowerCase().includes(q))
-    : n.data("value").toLowerCase().includes(q) ||
-    searchableProps(n).includes(q));
-  cy.elements().not(hits.closedNeighborhood()).addClass("dim");
-  hits.addClass("hit");
+  findMatches = []; findIdx = -1;
+  if (!q) { $("findCount").textContent = ""; return; }
+  const matchText = (d) => (d.value || "").toLowerCase().includes(q) ||
+    JSON.stringify((({ screenshot, ...rest }) => rest)(d.props || {})).toLowerCase().includes(q);
+  // value matches first (what people usually mean), then property matches
+  const entries = allEntityData().filter((e) => matchText(e.data));
+  entries.sort((a, b) => ((b.data.value || "").toLowerCase().includes(q) - (a.data.value || "").toLowerCase().includes(q)));
+  findMatches = entries.map((e) => ({ id: e.data.id, group: e.group || null }));
+  const visible = cy.collection(entries.map((e) => e.node || e.group).filter(Boolean));
+  cy.elements().not(visible.closedNeighborhood()).addClass("dim");
+  visible.addClass("hit");
+  $("findCount").textContent = findMatches.length ? `${findMatches.length} found` : "no matches";
+}
+function findStep(dir) {
+  if (!findMatches.length) return;
+  findIdx = (findIdx + dir + findMatches.length) % findMatches.length;
+  const m = findMatches[findIdx];
+  let node = cy.getElementById(m.id);
+  if (node.empty() && m.group && !m.group.removed()) {  // it's folded inside a group: unfold it
+    expandGroup(m.group, { quiet: true });
+    node = cy.getElementById(m.id);
+    node.addClass("hit");
+  }
+  if (node.empty()) return;
+  cy.nodes().unselect();
+  node.select();
+  cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 0.9) }, { duration: 250 });
+  $("findCount").textContent = `${findIdx + 1} / ${findMatches.length}`;
+}
+$("filter").addEventListener("input", runFind);
+$("filter").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); findStep(e.shiftKey ? -1 : 1); }
+  else if (e.key === "Escape") { $("filter").value = ""; runFind(); $("filter").blur(); }
 });
 document.addEventListener("keydown", (e) => {
   if ($("externalDialog").open || $("dashboardDialog").open) return;
   if (!$("modal").hidden) { if (e.key === "Escape") $("modal").hidden = true; return; }
   if (!$("palette").hidden) return;
   if (e.key === "k" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPalette(); return; }
+  if (e.key === "f" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("filter").focus(); $("filter").select(); return; }
   if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
   if (e.key === "Escape") { clearHighlights(); hideCtx(); }
   else if (e.key === "Delete" || e.key === "Backspace") removeSelected();
+  else if ((e.key === "z" || e.key === "Z") && (e.ctrlKey || e.metaKey) && e.shiftKey) { e.preventDefault(); redo(); }
+  else if (e.key === "y" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); redo(); }
   else if (e.key === "z" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); }
+  else if ((e.key === "s" || e.key === "S") && (e.ctrlKey || e.metaKey) && e.shiftKey) { e.preventDefault(); FILE_ACTIONS.saveas(); }
   else if (e.key === "s" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); FILE_ACTIONS.save(); }
   else if (e.key === "." && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopAll(); }
   else if (e.key === "o" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); FILE_ACTIONS.open(); }
+  else if (e.key === "?") $("legendBtn").click();
   else if (e.key === "l") layout();
   else if (e.key === "f") cy.fit(undefined, 40);
   else if (e.key === "a" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); cy.nodes().select(); }
 });
+
+/* ---------- copy / paste (Ctrl+C / Ctrl+V on the graph) ---------- */
+function typingInField() {
+  return ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName) ||
+         document.activeElement.isContentEditable;
+}
+document.addEventListener("copy", (e) => {
+  if (typingInField()) return;  // normal copy inside text boxes
+  const values = [];
+  cy.nodes(":selected").forEach((n) => {
+    if (n.data("group")) (n.data("members") || []).forEach((m) => values.push(m.node.data.value));
+    else values.push(n.data("value"));
+  });
+  if (!values.length) return;
+  e.clipboardData.setData("text/plain", values.join("\n"));
+  e.preventDefault();
+  log(`Copied ${values.length} value${values.length > 1 ? "s" : ""}`, "ok");
+});
+document.addEventListener("paste", (e) => {
+  if (typingInField()) return;  // the Add box has its own paste handling
+  const text = (e.clipboardData || window.clipboardData).getData("text");
+  if (!text || !text.trim()) return;
+  e.preventDefault();
+  addMany(text, "Auto", "pasted");
+});
+
+// safety net: a file dropped on the page must never navigate the app away (Qt handles real drops)
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => e.preventDefault());
+
+/* ---------- hover tooltips ---------- */
+const tipCache = new Map();
+let tipTimer = null, tipFor = null;
+function hideTip() { clearTimeout(tipTimer); tipFor = null; $("tip").hidden = true; }
+function showTip(n, text) {
+  const tip = $("tip"), rect = $("cy").getBoundingClientRect(), p = n.renderedPosition();
+  tip.replaceChildren();
+  const head = document.createElement("b");
+  head.textContent = `${n.data("group") ? "Group" : n.data("type")}: ${n.data("value") || n.data("label")}`;
+  tip.appendChild(head);
+  text.forEach((t, i) => {
+    const line = document.createElement("div");
+    line.textContent = t;
+    if (i === 0 && t.startsWith("⚑")) line.className = "tipflag";
+    tip.appendChild(line);
+  });
+  tip.hidden = false;
+  const x = Math.min(rect.left + p.x + 18, innerWidth - tip.offsetWidth - 8);
+  const y = Math.min(rect.top + p.y + 18, innerHeight - tip.offsetHeight - 8);
+  tip.style.left = `${Math.max(4, x)}px`;
+  tip.style.top = `${Math.max(4, y)}px`;
+}
+cy.on("mouseover", "node", (evt) => {
+  const n = evt.target;
+  clearTimeout(tipTimer);
+  tipFor = n.id();
+  tipTimer = setTimeout(async () => {
+    if (tipFor !== n.id() || n.removed()) return;
+    if (n.data("group")) return showTip(n, [`${n.data("count")} ${n.data("gtype")}s folded together — double-click to expand`]);
+    const key = n.id() + ":" + Object.keys(n.data("props") || {}).length + ":" + n.degree();
+    if (!tipCache.has(key)) {
+      const x = await askExplain(explainPayload(n));
+      const lines = [...(x.flags || []).slice(0, 1).map((f) => "⚑ " + f), ...(x.facts || []).slice(0, 2)];
+      if (!lines.length && x.what) lines.push(x.what);
+      tipCache.set(key, lines);
+    }
+    if (tipFor === n.id() && !n.removed()) showTip(n, tipCache.get(key));
+  }, 450);
+});
+cy.on("mouseout", "node", hideTip);
+cy.on("pan zoom grab tap", hideTip);
 
 /* ---------- settings ---------- */
 $("settingsBtn").onclick = () => bridge.getSettings((s) => {
@@ -1436,8 +1624,11 @@ if (typeof QWebChannel === "undefined") {
     bridge.transformDone.connect(onDone);
     bridge.transformFailed.connect(onFail);
     bridge.graphLoaded.connect(loadGraphText);
-    bridge.listImported.connect((text) => addMany(text, "Auto"));
+    bridge.listImported.connect((text) => addMany(text, "Auto", "imported list"));
     bridge.compareLoaded.connect(onCompare);
+    bridge.fileState.connect(onFileState);
+    bridge.reportDropped.connect(onReportDropped);
+    bridge.requestFileState();
     bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });
     bridge.screenshotDone.connect(onScreenshot);
     bridge.externalProgress.connect(onExternalProgress);
@@ -1478,7 +1669,28 @@ function buildLegend() {
     row.innerHTML = `${dot}<span>${type}</span>`;
     box.appendChild(row);
   });
+  // keyboard shortcuts (one help panel: press ? to open it)
+  const head = document.createElement("b");
+  head.textContent = "Keyboard shortcuts";
+  head.className = "kbhead";
+  box.appendChild(head);
+  SHORTCUTS.forEach(([keys, what]) => {
+    const row = document.createElement("div");
+    row.className = "kbrow";
+    const k = document.createElement("kbd"); k.textContent = keys;
+    const w = document.createElement("span"); w.textContent = what;
+    row.append(k, w);
+    box.appendChild(row);
+  });
 }
+const SHORTCUTS = [
+  ["Ctrl+K", "command palette: run anything"], ["Ctrl+F", "find an entity"], ["Enter / Shift+Enter", "next / previous match"],
+  ["Ctrl+C", "copy selected values"], ["Ctrl+V", "paste a list to add it"], ["Ctrl+Z", "undo"],
+  ["Ctrl+Shift+Z / Ctrl+Y", "redo"], ["Ctrl+S", "save"], ["Ctrl+Shift+S", "save as"], ["Ctrl+O", "open"],
+  ["Ctrl+A", "select all"], ["Del", "delete selected"], ["Ctrl+.", "stop running work"], ["L", "re-run layout"],
+  ["F", "fit graph to window"], ["Esc", "clear highlights / close"], ["?", "this help"],
+  ["Drag a file onto the window", "open or import it"],
+];
 $("legendBtn").onclick = () => {
   const lg = $("legend");
   if (lg.hidden) buildLegend();

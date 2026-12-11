@@ -590,6 +590,192 @@ def s_hostile_check():
     js("undo(); null")  # back to the graph from before the crafted file
 
 
+# ---------------------------------------------------------------- quality-of-life features
+def _drop(paths):
+    """A real drag from a file manager: enter -> move -> drop (Qt only delivers a drop after an
+    accepted drag-enter), sent to Chromium's input widget."""
+    from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    md = QMimeData()
+    md.setUrls([QUrl.fromLocalFile(x) for x in paths])
+    target = w.view.focusProxy() or w.view
+    act, btn, mod = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    for ev in (QDragEnterEvent(QPoint(200, 200), act, md, btn, mod), QDragMoveEvent(QPoint(200, 200), act, md, btn, mod),
+               QDropEvent(QPointF(200, 200), act, md, btn, mod)):
+        QApplication.sendEvent(target, ev)
+
+
+SAVE_DIALOGS = []
+ON_SCREEN = []  # node count on screen just before closing
+
+
+@step(300)
+def s_qol_undo_redo():
+    js("cy.elements().remove(); addMany('redo-a.test').then(() => addMany('redo-b.test')); null")
+
+
+@step(800)
+def s_qol_undo_redo_check():
+    js("undo(); window._afterUndo = cy.nodes().map(n => n.id()).sort().join(','); redo(); "
+       "window._afterRedo = cy.nodes().map(n => n.id()).sort().join(','); null")
+    js_check("redo brings back what undo removed",
+             "window._afterUndo === 'Domain:redo-a.test' && window._afterRedo === 'Domain:redo-a.test,Domain:redo-b.test'")
+    js("undo(); addMany('redo-c.test'); null")
+
+
+@step(600)
+def s_qol_redo_cleared():
+    js_check("a new change clears redo", "(redo(), !cy.getElementById('Domain:redo-b.test').nonempty())")
+    js_check("manually added entities record who added them",
+             "cy.getElementById('Domain:redo-c.test').data('props').found_by === 'added by you'")
+
+
+@step(300)
+def s_qol_copy_paste():
+    js("""(() => {
+      cy.nodes().unselect(); cy.getElementById('Domain:redo-a.test').select(); cy.getElementById('Domain:redo-c.test').select();
+      document.activeElement.blur();
+      const dt = new DataTransfer(); document.dispatchEvent(new ClipboardEvent('copy', {clipboardData: dt, cancelable: true}));
+      window._copied = dt.getData('text/plain');
+      const dt2 = new DataTransfer(); dt2.setData('text/plain', 'pasted-1.test\\n8.8.4.4');
+      document.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt2, cancelable: true}));
+    })()""")
+
+
+@step(800)
+def s_qol_copy_paste_check():
+    js_check("Ctrl+C copies the selected values, one per line",
+             "window._copied.split('\\n').sort().join(',') === 'redo-a.test,redo-c.test'")
+    js_check("Ctrl+V on the graph adds the pasted list",
+             "cy.getElementById('Domain:pasted-1.test').nonempty() && cy.getElementById('IP:8.8.4.4').nonempty() && "
+             "cy.getElementById('IP:8.8.4.4').data('props').found_by === 'pasted'")
+
+
+@step(300)
+def s_qol_found_by():
+    fake("To IP addresses", "Domain", mk(("IP", "10.99.0.1", "A")))
+    js("runTransform(cy.getElementById('Domain:pasted-1.test'), 'To IP addresses'); null")
+
+
+@step(1200)
+def s_qol_found_by_check():
+    js("cy.nodes().unselect(); cy.getElementById('IP:10.99.0.1').select(); null")
+    js_check("transform results record which transform found them",
+             "cy.getElementById('IP:10.99.0.1').data('props').found_by === 'To IP addresses on pasted-1.test'")
+
+
+@step(600)
+def s_qol_found_by_panel():
+    js_check("details panel shows where it came from", "$('dFound').textContent.startsWith('Source: To IP addresses on pasted-1.test')")
+    js("""(() => {  // a match folded inside a group, for find
+      const p = addEntity({type: 'Domain', value: 'findme-parent.test'}).node;
+      for (let i = 0; i < 30; i++) { const c = addEntity({type: 'Domain', value: 'leaf' + i + '.findme-parent.test'}).node;
+        addEdge(p.id(), c.id(), 'subdomain'); }
+      collapseGroup(p.id(), 'Domain');
+      const f = $('filter'); f.value = 'leaf17.findme'; f.dispatchEvent(new Event('input'));
+    })()""")
+
+
+@step(500)
+def s_qol_find():
+    js_check("find counts matches, including inside groups", "$('findCount').textContent === '1 found'")
+    js("$('filter').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); null")
+
+
+@step(600)
+def s_qol_find_jump():
+    js_check("Enter jumps to the match, unfolding its group",
+             "cy.getElementById('Domain:leaf17.findme-parent.test').selected() && $('findCount').textContent === '1 / 1'")
+    js("clearHighlights(); cy.nodes().unselect(); cy.getElementById('Domain:pasted-1.test').emit('mouseover'); null")
+
+
+@step(1200)
+def s_qol_tooltip():
+    js_check("hovering a node shows a tooltip", "!$('tip').hidden && $('tip').textContent.includes('pasted-1.test')")
+    js("cy.getElementById('Domain:pasted-1.test').emit('mouseout'); $('legendBtn').click(); null")
+
+
+@step(300)
+def s_qol_shortcuts():
+    js_check("find box is visible on screen (toolbar wraps instead of clipping)",
+             "(() => { const r = $('filter').getBoundingClientRect(); return r.width > 50 && r.right <= innerWidth && r.bottom > 0; })()")
+    js_check("tooltip hides on mouse out", "$('tip').hidden")
+    js_check("help panel lists keyboard shortcuts", "$('legend').querySelectorAll('.kbrow').length >= 15 && "
+             "$('legend').textContent.includes('Ctrl+F')")
+    js("$('legendBtn').click(); null")
+    path = os.path.join(TMP, "case.rgraph.json")
+    appmod.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (SAVE_DIALOGS.append(1), (path, ""))[1])
+    js("FILE_ACTIONS.save(); null")
+
+
+@step(800)
+def s_qol_saved():
+    check("first save asks for a file name", len(SAVE_DIALOGS) == 1)
+    check("window title shows the file name", w.windowTitle() == "case.rgraph.json — ReconGraph", w.windowTitle())
+    js("addMany('after-save.test'); null")
+
+
+@step(600)
+def s_qol_unsaved():
+    check("unsaved changes show • in the title", w.windowTitle().startswith("• case.rgraph.json"), w.windowTitle())
+    js("FILE_ACTIONS.save(); null")
+
+
+@step(800)
+def s_qol_resaved():
+    check("Ctrl+S saves to the same file without asking again", len(SAVE_DIALOGS) == 1 and
+          "after-save.test" in open(os.path.join(TMP, "case.rgraph.json"), encoding="utf-8").read(), str(len(SAVE_DIALOGS)))
+    check("title back to saved", w.windowTitle() == "case.rgraph.json — ReconGraph", w.windowTitle())
+    js_check("saved file appears in recent files", "[...$('recentGroup').querySelectorAll('option')].some(o => o.textContent === 'case.rgraph.json')")
+    # drag and drop: a target list, then an investigation
+    lst = os.path.join(TMP, "targets.txt")
+    with open(lst, "w", encoding="utf-8") as f:
+        f.write("dropped-1.test\ndropped-2.test\n")
+    _drop([lst])
+
+
+@step(800)
+def s_qol_drop_list():
+    js_check("dropping a text file adds its entries",
+             "cy.getElementById('Domain:dropped-1.test').nonempty() && cy.getElementById('Domain:dropped-2.test').nonempty()")
+    other = os.path.join(TMP, "other-case.json")
+    with open(other, "w", encoding="utf-8") as f:
+        json.dump({"elements": {"nodes": [{"data": {"id": "Domain:other.test", "type": "Domain", "value": "other.test",
+                                                    "props": {}}}], "edges": []}}, f)
+    _drop([other])
+
+
+@step(800)
+def s_qol_drop_investigation():
+    js_check("dropping a saved investigation opens it", "cy.nodes().length === 1 && cy.getElementById('Domain:other.test').nonempty()")
+    check("…and makes it the current file", w.windowTitle() == "other-case.json — ReconGraph", w.windowTitle())
+    js_check("the page itself never navigated away", "location.href.endsWith('index.html')")
+    report_path = os.path.join(TMP, "dropped-gobuster.txt")
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write("/admin (Status: 301) [Size: 1] [--> https://shop.test/admin/]\n/robots.txt (Status: 200) [Size: 2]\n")
+    external_tools.import_report = _REAL_IMPORT_REPORT
+    os.environ["RECONGRAPH_SCOPE"] = "shop.test"
+    appmod.QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (_ for _ in ()).throw(AssertionError("dialog")))
+    _drop([report_path])
+
+
+@step(1200)
+def s_qol_drop_report():
+    js_check("dropping a report opens the import dialog with its format chosen",
+             "$('externalDialog').open && $('externalSource').value === 'gobuster' && "
+             "$('externalStatus').textContent.includes('dropped-gobuster.txt')")
+    js("$('externalTarget').value = 'https://shop.test'; $('externalImportBtn').click(); null")
+
+
+@step(1500)
+def s_qol_drop_report_import():
+    js_check("…and imports it without asking for the file again",
+             "cy.getElementById('URL:https://shop.test/admin').nonempty() && "
+             "cy.getElementById('URL:https://shop.test/admin').data('props').found_by === 'imported from GOBUSTER report'")
+    js("$('externalCloseBtn').click(); null")
+    js("cy.nodes().length", lambda n: ON_SCREEN.append(n))
+
+
 @step(500)
 def s_close():
     w.close()  # should autosave via closeEvent, then quit
@@ -607,7 +793,9 @@ def finish():
             saved, why = 0, f"{type(ex).__name__}: {ex}"
         else:
             why = f"{saved} nodes"
-        check("autosave written on close", saved > 10, why)
+        expected = ON_SCREEN[-1] if ON_SCREEN else None
+        check("autosave on close holds exactly what was on screen", saved > 0 and saved == expected,
+              f"{why}, on screen {expected}")
         failed = [c for c in CHECKS if not c[1]]
         print(f"\n{len(CHECKS) - len(failed)}/{len(CHECKS)} GUI checks passed", flush=True)
         code = 1 if failed else 0

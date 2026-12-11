@@ -163,3 +163,28 @@ main { grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; }
 .ex-tech summary { cursor: pointer; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
 .ex-tech .ex-techtext { color: var(--muted); font-size: 12px; margin: 8px 0; line-height: 1.5; }
 .ex-tech .ex-techtext:empty { display: none; }
+
+.filename { color: var(--muted); font-size: 12px; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; margin-right: 6px; }
+
+#legend .kbhead { margin-top: 12px; }
+.kbrow { display: flex; gap: 10px; align-items: baseline; padding: 2px 0; font-size: 12px; }
+.kbrow kbd { background: #0c0f14; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px;
+  font: 11px ui-monospace, Consolas, monospace; white-space: nowrap; min-width: 0; }
+.kbrow span { color: var(--muted); }
+
+.findcount { color: var(--muted); font-size: 12px; min-width: 0; white-space: nowrap; }
+.pfound { color: var(--muted); font-size: 11.5px; margin: -6px 0 10px; }
+.pfound:empty { display: none; }
+.tip { position: fixed; z-index: 15; max-width: 340px; background: #0b0e13; border: 1px solid var(--line);
+  border-radius: 6px; padding: 7px 10px; font-size: 12px; line-height: 1.45; pointer-events: none;
+  box-shadow: 0 8px 24px #000a; }
+.tip[hidden] { display: none; }
+.tip b { display: block; margin-bottom: 3px; word-break: break-all; }
+.tip div { color: var(--muted); }
+.tip .tipflag { color: #f87171; }
+
+/* toolbar: wrap onto a second row instead of pushing Find off-screen on narrower windows */
+#toolbar { flex-wrap: wrap; row-gap: 6px; overflow: visible; }
+#toolbar button.icon { font-size: 15px; line-height: 1; padding: 4px 9px; }
+#filter { flex: 0 1 150px; min-width: 110px; }
