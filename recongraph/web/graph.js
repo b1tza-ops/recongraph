@@ -18,6 +18,7 @@ const STYLE = {
 const MAX_PARALLEL = 6;
 const $ = (id) => document.getElementById(id);
 let bridge = null, jobSeq = 0, dirty = false, stopGen = 0;
+let graphGen = 0; const jobGen = new Map();  // bumped when the whole graph is replaced (new / open / delete project): older results are dropped
 let batchTotal = 0, batchDone = 0;            // progress of the current burst of work
 const JOB_TIMEOUT_MS = 180000;                // a job still running after this is given up on
 const pending = new Map();   // jobId -> { nodeId, resolve }
@@ -498,6 +499,7 @@ function pump() {
     if (node.removed()) { resolve(null); continue; }
     const job = String(++jobSeq);
     pending.set(job, { nodeId: node.id(), resolve, started: Date.now(), name, value: node.data("value") });
+    jobGen.set(job, graphGen);
     node.addClass("busy");
     log(`${name}${force ? " (fresh)" : ""} → ${node.data("value")}`);
     bridge.runTransform(job, JSON.stringify({
@@ -538,7 +540,9 @@ function finishJob(r) {
   const job = pending.get(r.jobId);
   if (job) batchDone++;                        // late results after a watchdog give-up aren't double counted
   pending.delete(r.jobId);
-  const src = cy.getElementById(r.sourceId);
+  // a result from before the graph was replaced belongs to the old project, even if this one has the same entity
+  const gen = jobGen.get(r.jobId); jobGen.delete(r.jobId);
+  const src = gen === graphGen ? cy.getElementById(r.sourceId) : cy.collection();
   if (src.nonempty() && ![...pending.values()].some((p) => p.nodeId === r.sourceId)) src.removeClass("busy");
   setTimeout(pump, 0);
   return { src, resolve: job ? job.resolve : () => {} };
@@ -811,6 +815,7 @@ function parseGraphFile(s, what = "file") {
 function loadGraphText(s) {
   const g = parseGraphFile(s);
   if (!g) return;
+  graphGen++;
   snapshot();
   cy.elements().remove();
   try {
@@ -1255,7 +1260,7 @@ function addFromInput() {
 }
 function newInvestigation() {
   if (cy.nodes().length && !confirm("Start a new project? This clears the graph (Undo can bring it back).")) return;
-  snapshot(); cy.elements().remove(); updateCounts(); showDetails();
+  graphGen++; snapshot(); cy.elements().remove(); updateCounts(); showDetails();
   bridge.newFile();  // the next Ctrl+S asks for a new file name
 }
 function linkSelected() {
@@ -1269,6 +1274,7 @@ function linkSelected() {
 }
 function graphJson() {
   const els = cy.json().elements;
+  els.nodes = els.nodes || []; els.edges = els.edges || [];  // an empty graph still saves a well-formed file
   // icons are re-derived from type on load, so don't bloat saves with their data-URLs
   (els.nodes || []).forEach((n) => {
     if (!n.data) return;
@@ -1543,9 +1549,9 @@ $("projSave").onclick = () => FILE_ACTIONS.save();
 $("projSaveAs").onclick = () => FILE_ACTIONS.saveas();
 $("projDelete").onclick = () => FILE_ACTIONS.deleteproject();
 function onProjectDeleted(raw) {
-  const { name, trashed } = JSON.parse(raw);
-  snapshot(); cy.elements().remove(); updateCounts(); showDetails();  // Undo brings the graph back (then Save as)
-  log(`Deleted project ${name}${trashed ? " (moved to the bin)" : ""}. Undo restores the graph if you want to save it again.`, "ok");
+  const { name, trashed, gone } = JSON.parse(raw);
+  graphGen++; snapshot(); cy.elements().remove(); updateCounts(); showDetails();  // Undo brings the graph back (then Save as)
+  log(`${gone ? `Closed project ${name} (its file was already gone)` : `Deleted project ${name}`}${trashed ? " (moved to the bin)" : ""}. Undo restores the graph if you want to save it again.`, "ok");
 }
 $("fileSel").onchange = (e) => {
   const a = e.target.value; e.target.value = "";

@@ -10,7 +10,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QEvent, QFile, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QFile, QObject, Qt, QUrl, Signal, Slot
 import shutil
 import subprocess
 from PySide6.QtWebChannel import QWebChannel
@@ -460,27 +460,31 @@ class Bridge(QObject):
             self._file_state(error="This project hasn't been saved to a file yet, so there's nothing to delete. "
                                    "Use New to clear the graph.")
             return
-        answer = QMessageBox.question(
-            self.window, "Delete project",
-            f"Delete the project \u201c{path.name}\u201d?\n\n{path}\n\n"
-            "The file is moved to the bin (Trash) and the graph is closed.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if answer != QMessageBox.Yes:
+        if not self._confirm("Delete project",
+                             f"Delete the project \u201c{path.name}\u201d?\n\n{path}\n\n"
+                             "The file is moved to the bin (Trash) and the graph is closed."):
             return
-        trashed = False
-        try:
-            trashed = QFile.moveToTrash(str(path))
-            if isinstance(trashed, tuple):  # some PySide6 versions return (ok, path_in_trash)
-                trashed = trashed[0]
-            if not trashed:
-                path.unlink()
-        except OSError as ex:
-            self._file_state(error=f"Couldn't delete {path.name}: {ex.strerror or ex}")
-            return
+        trashed, gone = False, not path.exists()  # deleted outside the app: just close it
+        if not gone:
+            try:
+                trashed = QFile.moveToTrash(str(path))
+                if isinstance(trashed, tuple):  # some PySide6 versions return (ok, path_in_trash)
+                    trashed = trashed[0]
+                if not trashed:
+                    path.unlink(missing_ok=True)
+            except OSError as ex:
+                self._file_state(error=f"Couldn't delete {path.name}: {ex.strerror or ex}")
+                return
         forget_recent(path)
         self.current_path = None
-        self.projectDeleted.emit(json.dumps({"name": path.name, "trashed": bool(trashed)}))
+        self.projectDeleted.emit(json.dumps({"name": path.name, "trashed": bool(trashed), "gone": gone}))
         self._file_state(saved=True)
+
+    def _confirm(self, title: str, text: str) -> bool:
+        box = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Yes | QMessageBox.No, self.window)
+        box.setTextFormat(Qt.PlainText)  # file names are data: "<b>x.json" must not render as HTML
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec() == QMessageBox.Yes
 
     @Slot(str)
     def setTitle(self, title: str):

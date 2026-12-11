@@ -899,7 +899,7 @@ def s_project_buttons():
     js_check("project toolbar has New / Open / Save / Save as / Delete project",
              "['projNew','projOpen','projSave','projSaveAs','projDelete'].every(id => $(id) && $(id).offsetWidth > 0)")
     js_check("Delete project is enabled once the project has a file", "!$('projDelete').disabled")
-    appmod.QMessageBox.question = staticmethod(lambda *a, **k: appmod.QMessageBox.No)
+    w.bridge._confirm = lambda *a: False
     js("$('projDelete').click(); null")
 
 
@@ -908,7 +908,7 @@ def s_project_delete_cancel():
     f = os.path.join(TMP, "elsewhere", "case.rgraph.json")
     check("cancelling Delete project keeps the file", os.path.exists(f))
     js_check("cancelling keeps the graph", "cy.nodes().length > 0")
-    appmod.QMessageBox.question = staticmethod(lambda *a, **k: appmod.QMessageBox.Yes)
+    w.bridge._confirm = lambda *a: True
     js("window._beforeDelete = cy.nodes().length; $('projDelete').click(); null")
 
 
@@ -927,6 +927,51 @@ def s_project_delete():
 @step(800)
 def s_project_delete_undo():
     js_check("Undo brings the deleted project's graph back", "cy.nodes().length === window._beforeDelete")
+
+
+# ---------------------------------------------------------------- bug hunt: project buttons
+@step(800)
+def s_stale_result():
+    # a transform still running when a new project opens must not drop its results into the new project
+    js("""(() => {
+      const n = addEntity({type: 'Domain', value: 'stale.test'}).node;
+      pending.set('stale1', {nodeId: n.id(), resolve: () => {}, started: Date.now(), name: 'x', value: 'stale.test'});
+      jobGen.set('stale1', graphGen);
+      loadGraphText(JSON.stringify({app: 'ReconGraph', elements: {nodes: [{data: {id: 'Domain:stale.test', type: 'Domain', value: 'stale.test', props: {}}}], edges: []}}));
+      onDone(JSON.stringify({jobId: 'stale1', sourceId: 'Domain:stale.test', transform: 'x', props: {},
+        children: [{entity: {type: 'Domain', value: 'leak.stale.test', props: {}}, label: 'subdomain'}]}));
+      window._staleLeak = cy.getElementById('Domain:leak.stale.test').nonempty();
+    })()""")
+
+
+@step(800)
+def s_stale_result_check():
+    js_check("results from the previous project don't leak into the one just opened", "window._staleLeak === false")
+    js("undo(); null")
+    # project file deleted outside the app, with a name that looks like HTML
+    f = os.path.join(TMP, "<b>gone.rgraph.json")
+    with open(f, "w") as fh:
+        fh.write(json.dumps({"app": "ReconGraph", "elements": {"nodes": [], "edges": []}}))
+    w.bridge.openPath(f)
+    os.remove(f)
+    seen = {}
+    real_exec = appmod.QMessageBox.exec
+    def fake_exec(box):
+        seen["fmt"] = box.textFormat()
+        return appmod.QMessageBox.Yes
+    del w.bridge._confirm  # use the real dialog code, with exec faked
+    appmod.QMessageBox.exec = fake_exec
+    errs = []
+    w.bridge.fileState.connect(lambda st: errs.append(json.loads(st).get("error")))
+    w.bridge.deleteProject()
+    appmod.QMessageBox.exec = real_exec
+    check("the delete dialog shows file names as plain text, not HTML", seen.get("fmt") == appmod.Qt.PlainText, seen)
+    check("deleting a project whose file is already gone just closes it", not any(errs) and w.bridge.current_path is None, errs)
+
+
+@step(800)
+def s_restore_after_delete():
+    js("for (let i = 0; i < 3 && !cy.nodes().length; i++) undo(); null")  # graph back for the closing checks
 
 
 @step(200)
