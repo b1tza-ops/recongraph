@@ -14,6 +14,7 @@ const STYLE = {
   Certificate:  { color: "#22c55e", shape: "round-heptagon" },
   Repository:   { color: "#78716c", shape: "round-rectangle" },
   CodeFile:     { color: "#94a3b8", shape: "round-tag" },
+  Hash:         { color: "#64748b", shape: "round-diamond" },
 };
 const MAX_PARALLEL = 6;
 const $ = (id) => document.getElementById(id);
@@ -158,7 +159,7 @@ function isFlagged(p) {
   return !!((p.vulns && p.vulns.length) || p.tls_error || p.vt_malicious > 0 ||
             p.takeover_risk || p.email_grade === "poor" || p.axfr_vulnerable ||
             (p.exposed_files && p.exposed_files.length) || p.exposure || p.phishing_risk ||
-            (p.risky_ports && p.risky_ports.length) || p.leak);
+            (p.risky_ports && p.risky_ports.length) || p.leak || p.ti_malicious);
 }
 function setProps(node, props) {
   node.data("props", props);

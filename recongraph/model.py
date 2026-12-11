@@ -9,8 +9,16 @@ from typing import Callable
 
 ENTITY_TYPES = [
     "Domain", "IP", "URL", "Email", "ASN", "Netblock", "Organization",
-    "Port", "Technology", "Registrar", "Location", "Certificate", "Repository", "CodeFile",
+    "Port", "Technology", "Registrar", "Location", "Certificate", "Repository", "CodeFile", "Hash",
 ]
+HASH_LENGTHS = {32: "MD5", 40: "SHA-1", 64: "SHA-256"}
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+
+
+def hash_kind(v: str) -> str | None:
+    """'MD5' / 'SHA-1' / 'SHA-256' for a hex file hash, else None."""
+    v = (v or "").strip()
+    return HASH_LENGTHS.get(len(v)) if _HEX_RE.match(v) else None
 
 
 def _norm_ip(v: str) -> str:
@@ -39,7 +47,7 @@ def normalise(etype: str, value: str) -> str:
             return str(ipaddress.ip_network(v, strict=False))
         except ValueError:
             return v
-    if etype == "Email":
+    if etype in ("Email", "Hash"):
         return v.lower()
     if etype == "ASN":
         digits = re.sub(r"(?i)^as", "", v).strip()
@@ -86,6 +94,8 @@ def guess_type(v: str) -> str:
         return "Email"
     if re.match(r"(?i)^as\d+$", v):
         return "ASN"
+    if hash_kind(v):
+        return "Hash"
     return "Domain"
 
 
@@ -123,6 +133,8 @@ def invalid_reason(etype: str, value: str) -> str | None:
     if etype == "Port":
         host, _, port = value.rpartition(":")
         return None if host and port.isdigit() and 0 < int(port) < 65536 else "not host:port"
+    if etype == "Hash":
+        return None if hash_kind(value) else "not an MD5, SHA-1 or SHA-256 hash (32, 40 or 64 hex characters)"
     return None if len(value) <= 300 else "too long"
 
 

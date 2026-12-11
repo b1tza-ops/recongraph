@@ -81,6 +81,11 @@ TYPES: dict[str, dict[str, str]] = {
         "why": "Public code sometimes contains passwords or keys by mistake.",
         "tech": "Found by GitHub code search for the domain together with credential keywords.",
     },
+    "Hash": {
+        "what": "A file's fingerprint (hash): a short code that identifies one exact file.",
+        "why": "If it matches known malware, any copy of that file anywhere is the same malware.",
+        "tech": "MD5 (32 hex characters), SHA-1 (40) or SHA-256 (64). Lookups send only the hash, never the file.",
+    },
     "CodeFile": {
         "what": "A file in public code on GitHub that mentions the target.",
         "why": "If it contains a working password or key, anyone on the internet can use it.",
@@ -216,6 +221,39 @@ def _join(items: list[str]) -> str:
 
 
 # ---------------------------------------------------------------- entity explanation
+VERDICT_TEXT = {
+    "malicious": "Threat feeds list {v} as malicious.",
+    "suspicious": "Some threat feeds report {v} as suspicious, but not strongly.",
+    "noted": "{v} shows up in threat data, but nothing says it's malicious.",
+    "benign service": "{v} is a known, legitimate service — not an attacker.",
+    "clean": "None of the threat feeds checked know {v} as malicious.",
+}
+
+
+def threat_facts(v: str, p: dict, etype: str = "") -> list[str]:
+    """Plain-English summary of a threat-intel check. Malicious hits are already spelled out in the red flag."""
+    verdict = p.get("ti_verdict")
+    if not verdict:
+        return []
+    name = "this file" if etype == "Hash" else v
+    text = VERDICT_TEXT.get(verdict, "").format(v=name)
+    facts = [text[0].upper() + text[1:] if text else ""]
+    if p.get("ti_family"):
+        facts.append(f"Malware family: {p['ti_family']}.")
+    for h in p.get("ti_hits") or []:
+        if h.get("verdict") != "malicious" or not p.get("ti_malicious"):
+            facts.append(f"{h.get('source')}: {h.get('detail')}.")
+    if p.get("ti_checked"):
+        facts.append("Checked: " + ", ".join(p["ti_checked"]) + ".")
+    if p.get("ti_skipped"):
+        facts.append("Not checked (no key in Settings): " + "; ".join(p["ti_skipped"]) + ".")
+    if p.get("ti_errors"):
+        facts.append("Couldn't reach: " + "; ".join(p["ti_errors"]) + ".")
+    if verdict == "clean":
+        facts.append("Clean only means no reports yet — new attacker infrastructure often isn't listed for days.")
+    return facts
+
+
 def explain_entity(node: dict, nodes: list[dict] | None = None, edges: list[dict] | None = None) -> dict:
     """node: {id, type, value, props}. nodes/edges: the surrounding graph (any size; only neighbours are used).
     Returns {"type_title", "what", "why", "tech", "facts": [plain sentences about THIS entity]}."""
@@ -360,6 +398,7 @@ def explain_entity(node: dict, nodes: list[dict] | None = None, edges: list[dict
     elif t == "CodeFile" and p.get("leak"):
         facts.append(f"It appears to contain {p['leak'].split(' in ')[0]}. If real, rotate (change) those credentials.")
 
+    facts += threat_facts(v, p, t)
     from .engine import dismissed, flag_reasons, is_flagged
     flags = flag_reasons(p) if is_flagged(p) else []
     if dismissed(p):
@@ -393,6 +432,12 @@ def explain_link(label: str, src: dict, tgt: dict) -> dict:
         "website": (f"{b} is the website for {a}.", ""),
         "open port": (f"{a} has port {b.rsplit(':', 1)[-1]} open — a service is listening there.", "TCP port open."),
         "runs": (f"{a} runs {b}.", "From a service banner or fingerprint."),
+        "hosts malware URL": (f"{b} is a malware download link hosted on {a}.", "URLhaus report."),
+        "served file": (f"Visiting {a} downloaded the file {b} — known malware.", "URLhaus payload record."),
+        "distributed from": (f"The malware file {a} has been downloaded from {b}.", "URLhaus payload record."),
+        "malware sample (ThreatFox)": (f"The malware file {b} was seen using {a}.", "ThreatFox IOC sample."),
+        "talks to (ThreatFox)": (f"The malware {a} connects to {b} — probably its control server.",
+                                 "ThreatFox IOC linked to this sample."),
         "uses": (f"{a} uses {b}.", "Fingerprinted from headers or page content."),
         "links to": (f"The page {a} links to {b}.", "Outbound link, script or image on the page."),
         "lists": (f"The page {a} shows the email address {b}.", ""),

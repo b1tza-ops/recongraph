@@ -9,7 +9,10 @@ KEYS = {"shodan": "Shodan API key", "virustotal": "VirusTotal API key",
         "securitytrails": "SecurityTrails API key",
         "github": "GitHub token (for leaked-secrets search; no scopes needed)",
         "otx": "AlienVault OTX API key (optional — raises rate limits)",
-        "urlscan": "URLScan.io API key (optional — raises rate limits)"}
+        "urlscan": "URLScan.io API key (optional — raises rate limits)",
+        "abusech": "abuse.ch Auth-Key (free at auth.abuse.ch — URLhaus, ThreatFox, MalwareBazaar)",
+        "abuseipdb": "AbuseIPDB API key (free at abuseipdb.com)",
+        "greynoise": "GreyNoise API key (optional — works without one, at a low rate)"}
 
 
 def optional(name: str) -> str:

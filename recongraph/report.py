@@ -3,10 +3,10 @@ from collections import defaultdict
 from datetime import datetime
 from html import escape
 
-ORDER = ["Domain", "IP", "URL", "Email", "CodeFile", "Repository", "Certificate", "Port", "Technology", "ASN",
+ORDER = ["Domain", "IP", "URL", "Hash", "Email", "CodeFile", "Repository", "Certificate", "Port", "Technology", "ASN",
          "Netblock", "Organization", "Registrar", "Location"]
 HIGHLIGHT_KEYS = ("tags", "http_status", "redirect", "external_source", "verification", "leak", "url", "exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
-                  "takeover_risk", "email_grade", "email_issues", "dmarc_policy", "cname_chain", "vulns", "missing_security_headers", "tls_error", "tls_expires", "vt_malicious",
+                  "takeover_risk", "email_grade", "email_issues", "dmarc_policy", "cname_chain", "vulns", "missing_security_headers", "tls_error", "tls_expires", "vt_malicious", "ti_verdict", "ti_family",
                   "spf", "dmarc", "registration", "expiration", "title", "notes", "product", "role")
 
 
@@ -64,6 +64,9 @@ def build(graph: dict, png_data_url: str = "") -> str:
             findings.append((n, f"TLS problem: {p['tls_error']}"))
         if p.get("vt_malicious"):
             findings.append((n, f"VirusTotal: {p['vt_malicious']} engines flag as malicious"))
+        if p.get("ti_malicious"):
+            from .engine import threat_summary
+            findings.append((n, "Threat intel: " + threat_summary(p)))
         if p.get("missing_security_headers"):
             findings.append((n, "Missing headers: " + _fmt(p["missing_security_headers"])))
         if n["type"] == "Domain" and p.get("txt") is not None and not p.get("dmarc") \

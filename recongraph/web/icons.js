@@ -14,6 +14,7 @@ const ICON_PATHS = {
   Location: '<path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>',       // pin
   Certificate: '<circle cx="12" cy="9" r="6"/><path d="M9 14.5 8 21l4-2 4 2-1-6.5"/>',                              // seal / medal
   Repository: '<path d="M4 4v16a1 1 0 0 0 1 1h15V7H6a2 2 0 0 1-2-2 2 2 0 0 1 2-2h14"/>',                            // book
+  Hash: '<path d="M9 3 7 21M17 3l-2 18M4 8.5h17M3 15.5h17"/>',                                                    // # (file hash)
   CodeFile: '<path d="M14 3v5h5"/><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="m10 13-2 2 2 2m4-4 2 2-2 2"/>', // file with code
 };
 

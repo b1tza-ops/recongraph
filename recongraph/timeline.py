@@ -23,13 +23,14 @@ DATE_PROPS = {
     "tls_expires": ("certificate", "{v}'s HTTPS certificate expires"),
     "seen": ("seen", "{v} was seen in historic DNS"),
     "scanned": ("seen", "{v} was scanned by urlscan.io"),
+    "ti_first_seen": ("threat", "{v} was first reported as malicious"),
 }
 KINDS = {"found": "Found", "domain": "Domain registration", "certificate": "Certificates",
-         "seen": "Seen elsewhere"}
+         "seen": "Seen elsewhere", "threat": "Threat reports"}
 EXPIRY_PROPS = {"expiration", "not_after", "tls_expires"}
 SOON = timedelta(days=30)
 
-_FORMATS = ("%b %d %H:%M:%S %Y %Z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d %b %Y")
+_FORMATS = ("%b %d %H:%M:%S %Y %Z", "%Y-%m-%d %H:%M:%S %Z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d %b %Y")
 # ISO 8601 as browsers, RDAP servers and APIs write it; normalised so Python 3.10's strict parser accepts it
 _ISO = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?)?\s*(Z|[+-]\d{2}:?\d{2})?$", re.I)
 RUN_GAP = timedelta(minutes=2)  # entities from the same source this close together are one event

@@ -1176,6 +1176,43 @@ def s_hunt_reveal_group():
              "cy.$(':selected').length === 1 && cy.$(':selected')[0].data('group')")
 
 
+# ---------------------------------------------------------------- threat intel
+TI_SHA = "094fd325049b8a9cf6d3e5ef2a6d4cc6a567d7d49c35f8bb8dd9e3c6acf3d78d"
+
+
+@step(1200)
+def s_ti_hash():
+    js(f"addMany('{TI_SHA.upper()}', 'Auto'); null")
+
+
+@step(1200)
+def s_ti_hash_check():
+    js_check("a pasted file hash is recognised as a Hash (lower-cased, with its icon)",
+             f"(() => {{ const n = cy.getElementById('Hash:{TI_SHA}'); return n.nonempty() && n.data('value') === '{TI_SHA}' && !!n.data('icon'); }})()")
+    check("Hash has a 'Threat intel check' transform",
+          any(t["name"] == "Threat intel check" for t in json.loads(w.bridge.listTransforms("Hash"))))
+    js(f"""(() => {{
+      const n = cy.getElementById('Hash:{TI_SHA}');
+      setProps(n, Object.assign({{}}, n.data('props'), {{ti_verdict: 'malicious', ti_malicious: true, ti_family: 'Mirai',
+        ti_hits: [{{source: 'MalwareBazaar', verdict: 'malicious', detail: 'known malware: Mirai — elf named x86'}}],
+        ti_checked: ['MalwareBazaar', 'URLhaus', 'ThreatFox']}}));
+      cy.nodes().unselect(); n.select(); setTab('details');
+    }})(); null""")
+
+
+@step(1500)
+def s_ti_explained():
+    js_check("known-malicious entities get the red flag", f"cy.getElementById('Hash:{TI_SHA}').data('flag') === true")
+    js_check("threat results are explained in plain English",
+             "$('dExplain').textContent.includes('Threat feeds list') && $('dExplain').textContent.includes('Malware family: Mirai')")
+    js("bridge.getSettings((s) => { window._labels = JSON.parse(s).labels; }); null")
+
+
+@step(600)
+def s_ti_settings():
+    js_check("Settings has the abuse.ch and AbuseIPDB keys", "!!(window._labels.abusech && window._labels.abuseipdb)")
+
+
 @step(200)
 def s_last_count():
     js("cy.nodes().length", lambda n: ON_SCREEN.append(n))  # keep this the last step before closing

@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from recongraph.transforms import common
-from recongraph.transforms.common import NetworkError, NotFound, get, get_json, redact
+from recongraph.transforms.common import NetworkError, NotFound, get, get_json, post_json, redact
 
 STATE = {"active": 0, "peak": 0, "hits": {}}
 LOCK = threading.Lock()
@@ -39,6 +39,14 @@ class H(BaseHTTPRequestHandler):
         finally:
             with LOCK:
                 STATE["active"] -= 1
+
+    def do_POST(self):  # echoes what it got, so post_json can be checked end to end
+        import json
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        if self.path.startswith("/unauth"):
+            return self._send(401, b"no")
+        self._send(200, json.dumps({"body": body, "auth": self.headers.get("Auth-Key", ""),
+                                    "type": self.headers.get("Content-Type", "")}).encode())
 
     def _send(self, code, body, headers=None):
         self.send_response(code)
@@ -98,7 +106,7 @@ def test_readable_errors(server, monkeypatch):
     def dns_error(url, **kwargs):
         raise common.requests.ConnectionError(f"NameResolutionError for {url}")
 
-    monkeypatch.setattr(common._session, "get", dns_error)
+    monkeypatch.setattr(common._session, "request", lambda method, url, **kw: dns_error(url, **kw))
     with pytest.raises(NetworkError, match="can't resolve") as ex:
         get("https://no-such-host.invalid/x?apikey=SECRET", retries=0, timeout=3)
     assert "SECRET" not in str(ex.value)
@@ -109,3 +117,12 @@ def test_no_secret_in_any_error(server):
         with pytest.raises(NetworkError) as ex:
             get(server + path)
         assert "TOPSECRET" not in str(ex.value)
+
+
+def test_post_json_form_and_json_bodies(server):
+    r = post_json(f"{server}/echo", data={"host": "evil.test"}, headers={"Auth-Key": "K"})
+    assert r["body"] == "host=evil.test" and r["auth"] == "K" and "form" in r["type"]
+    r = post_json(f"{server}/echo", json={"query": "search_ioc"})
+    assert r["body"] == '{"query": "search_ioc"}' and "json" in r["type"]
+    with pytest.raises(NetworkError, match="check the API key"):
+        post_json(f"{server}/unauth")

@@ -34,7 +34,14 @@ def is_flagged(p: dict) -> bool:
     return bool(p.get("vulns") or p.get("tls_error") or (p.get("vt_malicious") or 0) > 0
                 or p.get("takeover_risk") or p.get("email_grade") == "poor" or p.get("axfr_vulnerable")
                 or p.get("exposed_files") or p.get("exposure") or p.get("phishing_risk")
-                or p.get("risky_ports") or p.get("leak"))
+                or p.get("risky_ports") or p.get("leak") or p.get("ti_malicious"))
+
+
+def threat_summary(p: dict) -> str:
+    """'known malicious (Mirai) — URLhaus: …; ThreatFox: …' from a threat-intel check."""
+    bad = [h for h in p.get("ti_hits") or [] if h.get("verdict") == "malicious"]
+    fam = f" ({p['ti_family']})" if p.get("ti_family") else ""
+    return f"known malicious{fam} — " + "; ".join(f"{h['source']}: {h['detail']}" for h in bad[:3])
 
 
 def flag_reasons(p: dict) -> list[str]:
@@ -55,6 +62,8 @@ def flag_reasons(p: dict) -> list[str]:
         out.append(f"[{p.get('severity', '?')}] {p['leak']} — {p.get('url', '')}")
     if p.get("vulns"):
         out.append("CVEs: " + ", ".join(p["vulns"][:8]) + ("…" if len(p["vulns"]) > 8 else ""))
+    if p.get("ti_malicious"):
+        out.append(threat_summary(p))
     if p.get("tls_error"):
         out.append(f"TLS: {p['tls_error']}")
     if (p.get("vt_malicious") or 0) > 0:

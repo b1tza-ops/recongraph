@@ -112,7 +112,7 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
   A **false positive** is dismissed everywhere: it fades, loses its red flag, and is left out of the report,
   the dashboard, CSV flags and monitor alerts.
 - **Icons**: every entity type has its own icon (globe = domain, server = IP, envelope = email…). Press **?** in the toolbar for the legend.
-- **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, possible takeover, poor email security).
+- **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, known-malicious in threat feeds, possible takeover, poor email security).
   **Yellow glow** = has your notes.
 - **Notes** box in the panel. **Link** joins two selected nodes manually (dashed edge).
 - **Undo** (`Ctrl+Z`) covers adds, deletes, transform results, links and notes.
@@ -134,6 +134,24 @@ keys, connection strings with passwords, `DB_PASSWORD=...` and so on) are flagge
   usable credential. Open the file on GitHub to see the full match.
 - Placeholders (`changeme`, `${API_KEY}`) and references (`settings.DB_PASSWORD`, `getenv(...)`) are ignored.
 - GitHub allows about 10 code searches a minute, so one domain takes roughly 45 seconds.
+
+## Threat intel 🛡️
+
+**Threat intel check** (on IPs, domains, URLs and file hashes) asks whether something is *known* to be malicious.
+It records what every source said, and the explanation lists what was checked, what wasn't (no key) and what
+couldn't be reached.
+
+- **Free, no key (IPs):** Spamhaus DROP (ranges run by criminals or hijacked), the Tor exit-node list and
+  GreyNoise (is it a mass internet scanner, a known business service, or malicious?).
+- **Free key from [auth.abuse.ch](https://auth.abuse.ch):** URLhaus (malware download URLs), ThreatFox (C2
+  servers and other indicators) and MalwareBazaar (known malware files). One key covers all three. Add an
+  [AbuseIPDB](https://www.abuseipdb.com) key for crowd-reported IP abuse.
+- Known-malicious results get the red flag, appear in the report's findings and the dashboard, and the date
+  each was first reported goes on the timeline. Malware URLs on a host, files served by a URL, and a malware
+  sample's control servers are added to the graph already flagged.
+- **Hash** is an entity type: paste an MD5, SHA-1 or SHA-256 and it's recognised. Only the hash is ever sent,
+  never a file.
+- "Clean" means no reports *yet*: new attacker infrastructure often isn't listed for a few days.
 
 ## Grouping large result sets
 
@@ -189,6 +207,9 @@ Only run active transforms on systems you own or are authorised to test.
 
 | Entity | Free | 🔑 With key |
 |---|---|---|
+| IP | **Threat intel check**: Spamhaus DROP (criminal ranges), Tor exit list, GreyNoise (scanners) | **Threat intel check** + URLhaus, ThreatFox (abuse.ch), AbuseIPDB |
+| Domain / URL | | **Threat intel check**: URLhaus malware URLs, ThreatFox IOCs (free abuse.ch key) |
+| Hash | | **Threat intel check**: MalwareBazaar, URLhaus payloads, ThreatFox (free abuse.ch key) |
 | Domain | **lookalike domains (typo/homoglyph/TLD variants that are registered, flags ones with mail servers)** · OTX passive DNS + threat pulses · URLScan scans** · IPs · MX · NS · CNAME · **zone transfer (AXFR) check** · TXT/SPF/DMARC · **email security check** · **subdomain takeover check** · subdomains (crt.sh → CertSpotter fallback) · WHOIS (RDAP) · TLS cert · Wayback archived URLs · website | VirusTotal subdomains / passive DNS / reputation · SecurityTrails subdomains |
 | IP | **⚡ port scan (top 75 TCP ports + banners, flags exposed DBs/RDP/SMB/Redis…)** · OTX passive DNS + threat pulses · netblock (CIDR) · PTR · ASN & location · ports/CVEs (Shodan InternetDB) · WHOIS · co-hosted domains (HackerTarget, ~50/day) | Shodan host details · VirusTotal passive DNS / reputation |
 | URL | **⚡ exposed files (.git, .env, SQL dumps, backups, phpinfo, Spring actuator, keys… ~30 checks, each content-verified)** · robots.txt paths + sitemaps + security.txt contacts · headers + missing security headers · technologies · TLS cert · linked domains · emails · domain · IPs | |
