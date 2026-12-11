@@ -148,3 +148,18 @@ main { grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; }
   padding: 8px;
   resize: vertical;
 }
+
+/* plain-English explanations */
+.explain { background: #0c0f14; border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 6px; padding: 10px 12px; margin: 4px 0 12px; line-height: 1.5; }
+.explain .ex-what { color: var(--text); }
+.explain ul { margin: 8px 0 0; padding-left: 18px; }
+.explain li { margin: 3px 0; }
+.explain .ex-flags li { color: #f87171; }
+.explain .ex-flags:empty, .explain .ex-facts:empty { display: none; }
+.explain .ex-why { color: var(--muted); margin-top: 8px; font-size: 12px; }
+.explain .ex-why:empty { display: none; }
+.ex-tech { margin-top: 12px; }
+.ex-tech summary { cursor: pointer; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
+.ex-tech .ex-techtext { color: var(--muted); font-size: 12px; margin: 8px 0; line-height: 1.5; }
+.ex-tech .ex-techtext:empty { display: none; }

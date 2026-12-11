@@ -68,12 +68,23 @@
       <div class="ptype" id="dType"></div>
       <div class="pvalue" id="dValue"></div>
       <div id="dShot" class="dshot" hidden></div>
-      <h4>Transforms</h4>
-      <div id="dTransforms"></div>
-      <h4>Notes</h4>
-      <textarea id="dNotes" rows="3" placeholder="Your notes on this entity…"></textarea>
-      <h4>Properties</h4>
-      <pre id="dProps"></pre>
+      <div id="dExplain" class="explain" hidden>
+        <div class="ex-what"></div>
+        <ul class="ex-flags"></ul>
+        <ul class="ex-facts"></ul>
+        <div class="ex-why"></div>
+      </div>
+      <div id="dNodeOnly">
+        <h4>Transforms</h4>
+        <div id="dTransforms"></div>
+        <h4>Notes</h4>
+        <textarea id="dNotes" rows="3" placeholder="Your notes on this entity…"></textarea>
+      </div>
+      <details id="dTech" class="ex-tech">
+        <summary>Technical detail</summary>
+        <div class="ex-techtext"></div>
+        <pre id="dProps"></pre>
+      </details>
     </div>
     </div>
   </aside>

@@ -78,6 +78,11 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
 - **■ Stop** (appears while work is running, or `Ctrl+.`) cancels queued jobs and stops running machines at their
   next step. The counter shows progress as *done/total*. A job stuck for 3 minutes is released automatically.
 - **Autosave** every 20 s and on close (`~/.local/share/recongraph/autosave.json`). On start you're offered your last session back.
+- **Plain-English explanations**: select anything and the panel says what it is and why it matters, using
+  what's around it. For example, an ASN becomes *"Google Cloud's network, a cloud provider"*. A domain shows
+  who runs its DNS, its email and its hosting, and points out things like *"DNS is on Cloudflare but the site
+  isn't behind Cloudflare's proxy, so its real IP address is public"*. Click a **link** to have the relationship
+  explained (what an A, NS or MX record means). Raw data is one click away under *Technical detail*.
 - **Icons**: every entity type has its own icon (globe = domain, server = IP, envelope = email…). Press **?** in the toolbar for the legend.
 - **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, possible takeover, poor email security).
   **Yellow glow** = has your notes.

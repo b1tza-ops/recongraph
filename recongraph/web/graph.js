@@ -526,17 +526,68 @@ function runMachine(fn, type) {
 }
 
 /* ---------- side panel ---------- */
+/* ---------- plain-English explanations ---------- */
+function plainData(n) {
+  const { screenshot, ...props } = n.data("props") || {};  // the image is useless here and large
+  return { id: n.id(), type: n.data("type"), value: n.data("value"), props };
+}
+function explainPayload(n) {
+  // two steps out: "hosted on Google Cloud" needs domain -> IP -> ASN
+  const hood = n.closedNeighborhood().closedNeighborhood();
+  const nodes = hood.nodes("[!group]").slice(0, 400).map(plainData);
+  const ids = new Set(nodes.map((x) => x.id));
+  const edges = hood.edges().filter((e) => ids.has(e.source().id()) && ids.has(e.target().id()))
+    .map((e) => ({ source: e.source().id(), target: e.target().id(), label: e.data("label") }));
+  return { node: plainData(n), nodes, edges };
+}
+function askExplain(payload) {
+  return new Promise((res) => bridge.explain(JSON.stringify(payload), (s) => res(JSON.parse(s))));
+}
+// everything is set as text, never HTML: values come from outside
+function renderExplain({ what = "", facts = [], flags = [], why = "", tech = "" }) {
+  const box = $("dExplain");
+  box.querySelector(".ex-what").textContent = what;
+  box.querySelector(".ex-flags").replaceChildren(...flags.map((f) => Object.assign(document.createElement("li"), { textContent: "⚑ " + f })));
+  box.querySelector(".ex-facts").replaceChildren(...facts.map((f) => Object.assign(document.createElement("li"), { textContent: f })));
+  box.querySelector(".ex-why").textContent = why ? "Why it matters: " + why : "";
+  $("dTech").querySelector(".ex-techtext").textContent = tech;
+  box.hidden = !(what || facts.length || flags.length);
+}
+async function showLinkDetails(edge, token) {
+  const src = edge.source(), tgt = edge.target(), label = edge.data("label") || "";
+  $("empty").hidden = true; $("details").hidden = false;
+  $("dNodeOnly").hidden = true; $("dShot").hidden = true;
+  $("dType").textContent = "Link";
+  $("dValue").textContent = `${src.data("value") || src.data("label")} → ${tgt.data("value") || tgt.data("label")}`;
+  $("dProps").textContent = JSON.stringify({ label, from: src.id(), to: tgt.id(), manual: !!edge.data("manual") }, null, 2);
+  renderExplain({});
+  if (src.data("group") || tgt.data("group")) {
+    return renderExplain({ what: `${tgt.data("label")} folded under ${src.data("value")}. Expand the group to see each link.` });
+  }
+  const x = await askExplain({ link: { label }, source: plainData(src), target: plainData(tgt) });
+  if (token !== detailsToken) return;
+  renderExplain({ what: x.plain || "", tech: [label && `Link label: "${label}".`, x.tech].filter(Boolean).join(" ") });
+}
+
 let detailsToken = 0;
 async function showDetails() {
   const token = ++detailsToken;  // later calls win; stale async renders bail out
   const sel = cy.nodes(":selected");
-  if (sel.empty()) { $("details").hidden = true; $("empty").hidden = false; return; }
+  if (sel.empty()) {
+    const edges = cy.edges(":selected");
+    if (edges.nonempty()) return showLinkDetails(edges.last(), token);
+    $("details").hidden = true; $("empty").hidden = false; return;
+  }
+  $("dNodeOnly").hidden = false;
   const n = sel.last(), type = n.data("type");
   if (n.data("group")) {
     $("empty").hidden = true; $("details").hidden = false;
     $("dType").textContent = "Group";
     $("dValue").textContent = `${n.data("count")} ${n.data("gtype")} nodes` +
       (n.data("flagged") ? ` · ${n.data("flagged")} flagged` : "");
+    renderExplain({ what: `${n.data("count")} ${n.data("gtype")} entities folded into one node to keep the graph ` +
+      `readable. Nothing is lost: expand it to see them all, or find them in the Entities tab.`,
+      tech: "Leaf nodes of one type under the same parent are grouped automatically above the threshold in Settings." });
     $("dShot").hidden = true;
     $("dProps").textContent = n.data("members").map((m) => m.node.data.value).slice(0, 200).join("\n");
     $("dNotes").value = ""; $("dNotes").dataset.node = "";
@@ -563,8 +614,11 @@ async function showDetails() {
   $("dShot").hidden = !screenshot;
   $("dNotes").value = notes || "";
   $("dNotes").dataset.node = n.id();
-  const ts = await transformsFor(type);
+  renderExplain({});
+  const [ts, x] = await Promise.all([transformsFor(type), sel.length === 1 ? askExplain(explainPayload(n)) : null]);
   if (token !== detailsToken) return;
+  if (x && !x.error) renderExplain(x);
+  else if (sel.length > 1) renderExplain({ what: `${sel.length} entities selected. Transforms below run on all the selected ${type}s.` });
   const box = $("dTransforms");
   box.innerHTML = "";
   const btn = (label, desc, onclick, cls = "") => {
@@ -581,6 +635,7 @@ async function showDetails() {
     (e) => runOnSelection(t.name, type, e.shiftKey), t.hasKey ? "" : "nokey"));
 }
 cy.on("select unselect", "node", () => showDetails());
+cy.on("select unselect", "edge", () => showDetails());  // click a link to have it explained
 $("dNotes").addEventListener("change", (e) => {
   const n = cy.getElementById(e.target.dataset.node);
   if (n.empty()) return;

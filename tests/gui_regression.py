@@ -542,6 +542,35 @@ def s_big_import_check():
 
 
 @step(300)
+def s_explain_node():
+    js("setTab(false); cy.nodes().unselect(); cy.edges().unselect(); cy.getElementById('Domain:acme.test').select(); null")
+
+
+@step(800)
+def s_explain_checks():
+    js_check("selecting an entity explains it in plain English",
+             "!$('dExplain').hidden && $('dExplain').innerText.includes('A name people type') && "
+             "$('dExplain').innerText.includes('Why it matters')")
+    js("cy.nodes().unselect(); cy.edges().filter(e => !e.source().data('group') && !e.target().data('group'))"
+       ".first().select(); null")
+
+
+@step(800)
+def s_explain_link():
+    js_check("clicking a link explains the relationship",
+             "cy.edges(':selected').length === 1 && $('dType').textContent === 'Link' && !$('dExplain').hidden && $('dNodeOnly').hidden && "
+             "$('dExplain').innerText.length > 20")
+    js("cy.edges().unselect(); const g = cy.nodes('[?group]').first(); if (g.nonempty()) g.select(); null")
+
+
+@step(600)
+def s_explain_group():
+    js_check("groups explain that nothing is lost", "cy.nodes('[?group]').empty() || "
+             "$('dExplain').innerText.includes('Nothing is lost')")
+    js("cy.nodes().unselect(); null")
+
+
+@step(300)
 def s_hostile_file():
     # regression: node values and types from a shared/crafted file were inserted into the page as HTML
     evil = '"><img src=x onerror="window.__pwned=1">'

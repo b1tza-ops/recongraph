@@ -214,6 +214,18 @@ class Bridge(QObject):
                 out.append({"id": ent.id, "type": ent.type, "value": ent.value})
         return json.dumps({"entities": out, "skipped": skipped})
 
+    @Slot(str, result=str)
+    def explain(self, payload: str) -> str:
+        """Plain-English explanation of a node (with its neighbourhood) or of a link."""
+        from .explain import explain_entity, explain_link
+        try:
+            req = json.loads(payload)
+            if req.get("link"):
+                return json.dumps(explain_link(req["link"].get("label", ""), req["source"], req["target"]))
+            return json.dumps(explain_entity(req["node"], req.get("nodes"), req.get("edges")))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return json.dumps({"error": "no explanation available"})
+
     @Slot(result=str)
     def machineSpecs(self) -> str:
         from .engine import GUI_MACHINES, MACHINE_SPECS
