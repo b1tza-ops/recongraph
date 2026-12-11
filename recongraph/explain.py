@@ -111,7 +111,7 @@ KIND_TEXT = {
     "isp": "a home/business internet provider",
 }
 NS_PROVIDERS = [  # (substring of the name-server host, provider)
-    ("ns.cloudflare.com", "Cloudflare"), ("awsdns", "Amazon Route 53 (AWS)"), ("azure-dns", "Azure DNS (Microsoft)"),
+    ("cloudflare.com", "Cloudflare"), ("awsdns", "Amazon Route 53 (AWS)"), ("azure-dns", "Azure DNS (Microsoft)"),
     ("googledomains.com", "Google"), ("ns-cloud-", "Google Cloud DNS"), ("domaincontrol.com", "GoDaddy"),
     ("registrar-servers.com", "Namecheap"), ("dnsimple", "DNSimple"), ("nsone.net", "NS1"), ("ultradns", "UltraDNS"),
     ("akam.net", "Akamai"), ("digitalocean.com", "DigitalOcean"), ("hetzner", "Hetzner"), ("ovh.net", "OVHcloud"),

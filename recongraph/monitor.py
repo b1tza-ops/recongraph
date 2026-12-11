@@ -26,6 +26,21 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
+USER_FIELDS = ("tags", "notes")
+
+
+def keep_user_annotations(old: Graph, new: Graph) -> None:
+    """Tags and notes are the user's, not the scan's: copy them onto the same entities in the fresh scan.
+    Without this a finding tagged 'false positive' came back untagged and was alerted as newly flagged."""
+    for nid, node in new.nodes.items():
+        prev = old.nodes.get(nid)
+        if not prev:
+            continue
+        for field in USER_FIELDS:
+            if prev["props"].get(field) and not node["props"].get(field):
+                node["props"][field] = prev["props"][field]
+
+
 def carry_over(old: Graph, new: Graph, nodes: list[dict]) -> None:
     """Copies nodes (and edges between nodes that now exist) from an old graph into a new one."""
     for n in nodes:
@@ -94,6 +109,7 @@ class Monitor:
         result = {"time": _iso(self.last_run), "added": 0, "gone": 0, "newly_flagged": 0,
                   "changed": False, "details": [], "errors": len(eng.errors)}
         if old is not None:
+            keep_user_annotations(old, eng.g)  # before diffing: a dismissed finding must stay dismissed
             d = diff(old, eng.g)
             incomplete = bool(eng.errors)
             if incomplete:

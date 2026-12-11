@@ -158,3 +158,34 @@ def test_failed_run_is_recorded_and_no_double_runs(isolate, monkeypatch):
     assert not mon.running and "ZeroDivisionError" in mon.history[-1]["error"]
     reloaded = mon_mod.MonitorManager().monitors[mon.id]
     assert "ZeroDivisionError" in reloaded.history[-1]["error"]
+
+
+
+def test_false_positive_in_monitor_state_stays_dismissed(isolate, monkeypatch):
+    """Regression: tagging a finding 'false positive' in the monitor's state made the next run alert on it as
+    newly flagged, and the tag was lost."""
+    import json as _json
+    fake_transforms(monkeypatch, ["www", "api", "mail"])
+    for (_ty, n), tr in REGISTRY.items():
+        if n == "Check subdomain takeover":
+            monkeypatch.setattr(tr, "func", lambda e: _risky(e))
+    m = mon_mod.Monitor({"id": "fp", "name": "x", "targets": [{"type": "Domain", "value": "acme.test"}],
+                         "machines": ["security"], "interval": 3600})
+    m.run_once()
+    g = _json.loads(m.state_path.read_text())
+    for n in g["elements"]["nodes"]:
+        if n["data"]["id"] == "Domain:www.acme.test":
+            n["data"]["props"]["tags"] = ["false positive"]
+            n["data"]["props"]["notes"] = "checked with the client: parked on purpose"
+    m.state_path.write_text(_json.dumps(g))
+    r = m.run_once()
+    assert r["newly_flagged"] == 0 and not r["changed"]
+    kept = Graph.load(m.state_path).nodes["Domain:www.acme.test"]["props"]
+    assert kept["tags"] == ["false positive"] and kept["notes"].startswith("checked")
+
+
+def _risky(e):
+    r = TransformResult()
+    if e.value.startswith("www."):
+        r.props["takeover_risk"] = "dangling CNAME"
+    return r

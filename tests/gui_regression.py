@@ -827,6 +827,72 @@ def s_tags_undo():
     js_check("undo removes the last tag", "!cy.getElementById('Domain:tagme.test').data('props').tags.includes('client-a')")
 
 
+# ---------------------------------------------------------------- bug-hunt regressions (tags / QoL / explain)
+@step(300)
+def s_hub_explain():
+    js("""(() => {
+      const hub = addEntity({type: 'Domain', value: 'hub.test'}).node;
+      for (let i = 0; i < 400; i++) addEdge(hub.id(), addEntity({type: 'Domain', value: 'h' + i + '.hub.test'}).node.id(), 'subdomain');
+      const ns = addEntity({type: 'Domain', value: 'kim.ns.cloudflare.com', props: {role: 'name server'}}).node;
+      addEdge(hub.id(), ns.id(), 'NS');
+      cy.nodes().unselect(); hub.select();
+    })()""")
+
+
+@step(4000)
+def s_hub_explain_check():
+    js_check("explanations still find the key facts on a hub with more links than the cap",
+             "$('dExplain').textContent.includes('DNS is run by Cloudflare')")
+    js("FILE_ACTIONS.save(); null")
+
+
+@step(2500)
+def s_drag_unsaved():
+    js("const n = cy.getElementById('Domain:hub.test'); n.position({x: n.position('x') + 50, y: 0}); n.emit('dragfree'); null")
+
+
+@step(800)
+def s_drag_unsaved_check():
+    check("moving a node marks the file unsaved", w.windowTitle().startswith("•"), w.windowTitle())
+    other = os.path.join(TMP, "elsewhere")
+    os.makedirs(other, exist_ok=True)
+    appmod.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (os.path.join(other, "case.rgraph.json"), ""))
+    js("FILE_ACTIONS.saveas(); null")
+
+
+@step(2500)
+def s_recent_same_name():
+    js_check("same-named recent files show their folder", "(() => { const o = [...$('recentGroup').querySelectorAll('option')]"
+             ".filter(x => x.textContent.startsWith('case.rgraph.json')); return o.length === 2 && "
+             "o[0].textContent !== o[1].textContent && o.every(x => x.title.endsWith('case.rgraph.json')); })()")
+    js("""(() => {
+      $('settingsBtn').click();
+      setTimeout(() => {
+        const before = cy.nodes().length, dt = new DataTransfer(); dt.setData('text/plain', 'behind-modal.test');
+        document.activeElement.blur();
+        document.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, cancelable: true}));
+        window._pasteBehind = cy.getElementById('Domain:behind-modal.test').nonempty();
+        $('cancelSettings').click();
+      }, 300);
+    })()""")
+
+
+@step(1500)
+def s_paste_modal():
+    js_check("paste doesn't add to the graph while a dialog is open", "window._pasteBehind === false")
+    js("""(() => {
+      const g = cy.nodes('[?group]').first();
+      if (g.empty()) { window._groupTagItems = 0; return; }
+      g.emit('cxttap', [{originalEvent: {clientX: 100, clientY: 100}}]);
+    })()""")
+
+
+@step(600)
+def s_group_menu():
+    js_check("groups have no tag items in their menu", "!/(Un)?[Tt]ag /.test($('ctx').innerText)")
+    js("hideCtx(); null")
+
+
 @step(200)
 def s_last_count():
     js("cy.nodes().length", lambda n: ON_SCREEN.append(n))  # keep this the last step before closing

@@ -422,7 +422,13 @@ function onFileState(raw) {
   if (st.saved && st.name) log(`Saved/opened ${st.name}`, "ok");
   recentFiles = st.recent || [];
   const grp = $("recentGroup");
-  grp.replaceChildren(...recentFiles.map((f, i) => new Option(f.name, `recent:${i}`)));  // names as text only
+  const clash = (name) => recentFiles.filter((f) => f.name === name).length > 1;
+  grp.replaceChildren(...recentFiles.map((f, i) => {
+    const folder = f.path.split(/[\\/]/).slice(-2, -1)[0] || "";
+    const o = new Option(clash(f.name) ? `${f.name} — ${folder}` : f.name, `recent:${i}`);  // text only
+    o.title = f.path;
+    return o;
+  }));
   grp.hidden = !recentFiles.length;
   updateTitle();
 }
@@ -642,14 +648,26 @@ function plainData(n) {
   const { screenshot, ...props } = n.data("props") || {};  // the image is useless here and large
   return { id: n.id(), type: n.data("type"), value: n.data("value"), props };
 }
-function explainPayload(n) {
-  // two steps out: "hosted on Google Cloud" needs domain -> IP -> ASN
-  const hood = n.closedNeighborhood().closedNeighborhood();
-  const nodes = hood.nodes("[!group]").slice(0, 400).map(plainData);
-  const ids = new Set(nodes.map((x) => x.id));
-  const edges = hood.edges().filter((e) => ids.has(e.source().id()) && ids.has(e.target().id()))
-    .map((e) => ({ source: e.source().id(), target: e.target().id(), label: e.data("label") }));
-  return { node: plainData(n), nodes, edges };
+// links the explanations actually use; on a hub with thousands of subdomains these must not be cut off
+const KEY_LINKS = new Set(["NS", "MX", "A", "AAAA", "CNAME", "PTR", "announced by", "located in", "owned by",
+                           "open port", "resolves to", "registrar", "certificate"]);
+function explainPayload(n, cap = 300) {
+  const nodes = new Map([[n.id(), plainData(n)]]), edges = [];
+  const take = (e) => {
+    const s = e.source(), t = e.target();
+    if (s.data("group") || t.data("group")) return;
+    nodes.set(s.id(), plainData(s)); nodes.set(t.id(), plainData(t));
+    edges.push({ source: s.id(), target: t.id(), label: e.data("label") });
+  };
+  // one step out: important links always, the rest (e.g. 1,500 subdomains) only up to the cap
+  const direct = n.connectedEdges();
+  direct.filter((e) => KEY_LINKS.has(e.data("label"))).forEach(take);
+  direct.filter((e) => !KEY_LINKS.has(e.data("label"))).slice(0, cap).forEach(take);
+  // two steps out, only where it's needed: who hosts the IPs this points to (domain -> IP -> ASN)
+  n.outgoers("node[type = 'IP']").forEach((ip) =>
+    ip.outgoers("edge").filter((e) => KEY_LINKS.has(e.data("label"))).forEach(take));
+  n.incomers("node[type = 'IP']").forEach((ip) => ip.outgoers("edge").filter((e) => e.data("label") === "announced by").forEach(take));
+  return { node: plainData(n), nodes: [...nodes.values()], edges };
 }
 function askExplain(payload) {
   return new Promise((res) => bridge.explain(JSON.stringify(payload), (s) => res(JSON.parse(s))));
@@ -1103,9 +1121,11 @@ cy.on("cxttap", "node", async (evt) => {
     childTypes[c.data("type")] = (childTypes[c.data("type")] || 0) + 1; });
   Object.entries(childTypes).filter(([, c]) => c >= 2).forEach(([t, c]) =>
     item(`⊟ Group ${c} ${t} children`, () => collapseGroup(n.id(), t)));
-  TAGS.forEach((t) => item(`${t.glyph} ${tagsOf(n.data("props")).includes(t.id) ? "Untag" : "Tag"} "${t.id}"  (${t.key})`,
-    () => toggleTag(t.id)));
-  ctx.appendChild(document.createElement("hr"));
+  if (!n.data("group")) {  // groups can't be tagged (their members can, once expanded)
+    TAGS.forEach((t) => item(`${t.glyph} ${tagsOf(n.data("props")).includes(t.id) ? "Untag" : "Tag"} "${t.id}"  (${t.key})`,
+      () => toggleTag(t.id)));
+    ctx.appendChild(document.createElement("hr"));
+  }
   item("Copy value", () => navigator.clipboard.writeText(n.data("value")));
   item("Select neighbours", () => n.closedNeighborhood().select());
   if (cy.nodes(":selected").length === 2) item("Show path between the 2 selected", showPath);
@@ -1592,7 +1612,10 @@ document.addEventListener("keydown", (e) => {
 /* ---------- copy / paste (Ctrl+C / Ctrl+V on the graph) ---------- */
 function typingInField() {
   return ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName) ||
-         document.activeElement.isContentEditable;
+         document.activeElement.isContentEditable || dialogOpen();
+}
+function dialogOpen() {  // anything modal on top of the graph: copy/paste/keys belong to it, not the graph
+  return !$("modal").hidden || !$("palette").hidden || !!document.querySelector("dialog[open]");
 }
 document.addEventListener("copy", (e) => {
   if (typingInField()) return;  // normal copy inside text boxes
@@ -1658,6 +1681,9 @@ cy.on("mouseover", "node", (evt) => {
   }, 450);
 });
 cy.on("mouseout", "node", hideTip);
+// moving nodes by hand or re-running the layout changes the saved file too
+cy.on("dragfree", "node", () => markDirty());
+cy.on("layoutstop", () => { if (cy.nodes().length) markDirty(); });
 cy.on("pan zoom grab tap", hideTip);
 
 /* ---------- settings ---------- */

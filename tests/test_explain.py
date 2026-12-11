@@ -94,3 +94,9 @@ def test_provider_tables():
     assert ns_provider("ns-123.awsdns-45.com").startswith("Amazon Route 53")
     assert mx_provider("acme-com.mail.protection.outlook.com").startswith("Microsoft 365")
     assert ns_provider("ns1.unknown.test") is None
+
+
+def test_cloudflare_name_servers_are_recognised():
+    from recongraph.explain import ns_provider
+    assert ns_provider("kim.ns.cloudflare.com") == "Cloudflare"
+    assert ns_provider("ns1.cloudflare.com") == "Cloudflare"
