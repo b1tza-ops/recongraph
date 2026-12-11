@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from recongraph import report
 from recongraph.explain import explain_path
@@ -117,3 +117,25 @@ def test_cli_and_monitor_keep_case_notes(tmp_path):
     g.add("Domain", "b.test")
     g.save(tmp_path / "out.json")
     assert json.loads((tmp_path / "out.json").read_text())["notes"] == "keep me"
+
+
+def test_timeline_groups_imports_and_runs_across_minute_boundaries():
+    t0 = datetime(2026, 12, 11, 9, 59, 59, tzinfo=timezone.utc)
+    imp = [node(f"Domain:d{i}", "Domain", f"d{i}.test", found_by="imported list",
+                found_at=(t0 + timedelta(milliseconds=i)).isoformat()) for i in range(500)]
+    run = [node(f"Domain:s{i}", "Domain", f"s{i}.a.test", found_by="To subdomains on a.test",
+                found_at=(t0 + timedelta(milliseconds=10 * i)).isoformat()) for i in range(200)]
+    later = [node("Domain:late", "Domain", "late.test", found_by="imported list",
+                  found_at=(t0 + timedelta(hours=3)).isoformat())]
+    texts = sorted(e["text"] for e in events(graph(imp + run + later), now=NOW))
+    assert texts == ["200 entities found by To subdomains on a.test", "500 entities imported from a list",
+                     "late.test imported from a list"]
+
+
+def test_parse_date_iso_variants_any_python():
+    # browsers send milliseconds, RDAP servers vary; Python 3.10's fromisoformat rejects most of these on its own
+    for s, want in [("2026-12-11T09:00:00.123Z", datetime(2026, 12, 11, 9, 0, 0, 123000, tzinfo=timezone.utc)),
+                    ("2024-01-01T00:00:00.0Z", datetime(2024, 1, 1, tzinfo=timezone.utc)),
+                    ("2024-01-01T10:30Z", datetime(2024, 1, 1, 10, 30, tzinfo=timezone.utc)),
+                    ("2024-01-01T05:00:00-0500", datetime(2024, 1, 1, 10, tzinfo=timezone.utc))]:
+        assert parse_date(s) == want, s

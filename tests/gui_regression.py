@@ -1130,6 +1130,52 @@ def s_home_open():
              "$('home').hidden && cy.getElementById('Domain:a.test').nonempty() && offerRestore === null")
 
 
+# ---------------------------------------------------------------- bug hunt: home / timeline / path
+@step(800)
+def s_hunt_path_delete():
+    js("cy.nodes().unselect(); cy.getElementById('Domain:a.test').select(); cy.getElementById('Domain:b.test').select(); showPath(); null")
+
+
+@step(800)
+def s_hunt_path_delete2():
+    js_check("the 'avoids false positives' note only shows when one was on the way",
+             "!$('pathBox').hidden && !$('pathCount').textContent.includes('false positive')")
+    js("cy.getElementById('IP:10.0.0.1').remove(); null")
+
+
+@step(600)
+def s_hunt_path_delete3():
+    js_check("deleting part of the route clears the stale explanation", "$('pathBox').hidden && cy.$('.dim').length === 0")
+    js("undo(); offerRestore = {count: 2, when: 'x'}; openHome(); null")
+
+
+@step(800)
+def s_hunt_home_esc():
+    js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})); openHome(); null")
+
+
+@step(800)
+def s_hunt_home_esc2():
+    js_check("Esc on the home screen keeps the 'continue last session' offer",
+             "$('homeCards').querySelector('.pcard.session') !== null")
+    js("""closeHome(); markDirty(); (() => {
+      const hub = addEntity({type: 'Domain', value: 'tlhub.test'}).node, ids = [];
+      for (let i = 0; i < 30; i++) { const n = addEntity({type: 'Domain', value: 't' + i + '.tlhub.test'}, undefined, 'To subdomains on tlhub.test').node;
+        addEdge(hub.id(), n.id(), 'subdomain'); ids.push(n.id()); }
+      collapseGroup(hub.id(), 'Domain');
+      window._grpIds = ids;
+      revealEntities(ids);
+    })()""")
+
+
+@step(800)
+def s_hunt_reveal_group():
+    js_check("markDirty ends the session offer", "offerRestore === null")
+    js_check("clicking a many-entity timeline event selects their group instead of unfolding it",
+             "cy.nodes('[?group]').filter(g => g.data('gparent') === 'Domain:tlhub.test').length === 1 && "
+             "cy.$(':selected').length === 1 && cy.$(':selected')[0].data('group')")
+
+
 @step(200)
 def s_last_count():
     js("cy.nodes().length", lambda n: ON_SCREEN.append(n))  # keep this the last step before closing

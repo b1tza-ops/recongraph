@@ -5,6 +5,7 @@ bring back: domain registration (RDAP), certificate validity, historic DNS sight
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from .engine import dismissed, flatten
@@ -23,12 +24,32 @@ DATE_PROPS = {
     "seen": ("seen", "{v} was seen in historic DNS"),
     "scanned": ("seen", "{v} was scanned by urlscan.io"),
 }
-KINDS = {"found": "Found by you", "domain": "Domain registration", "certificate": "Certificates",
+KINDS = {"found": "Found", "domain": "Domain registration", "certificate": "Certificates",
          "seen": "Seen elsewhere"}
 EXPIRY_PROPS = {"expiration", "not_after", "tls_expires"}
 SOON = timedelta(days=30)
 
 _FORMATS = ("%b %d %H:%M:%S %Y %Z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d %b %Y")
+# ISO 8601 as browsers, RDAP servers and APIs write it; normalised so Python 3.10's strict parser accepts it
+_ISO = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?)?\s*(Z|[+-]\d{2}:?\d{2})?$", re.I)
+RUN_GAP = timedelta(minutes=2)  # entities from the same source this close together are one event
+
+
+def _iso(s: str) -> datetime | None:
+    m = _ISO.match(s)
+    if not m:
+        return None
+    day, clock, frac, tz = m.groups()
+    text = day + ("T" + clock + (":00" if clock.count(":") == 1 else "") if clock else "")
+    if clock and frac:
+        text += "." + frac[:6].ljust(6, "0")
+    if tz:
+        tz = "+00:00" if tz.upper() == "Z" else (tz if ":" in tz else tz[:3] + ":" + tz[3:])
+        text += tz
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def parse_date(value) -> datetime | None:
@@ -36,10 +57,8 @@ def parse_date(value) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
     s = " ".join(value.strip().split())
-    dt = None
-    try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
+    dt = _iso(s)
+    if dt is None:
         for fmt in _FORMATS:
             try:
                 dt = datetime.strptime(s, fmt)
@@ -51,14 +70,22 @@ def parse_date(value) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def events(graph: dict, now: datetime | None = None) -> list[dict]:
-    """[{when, kind, text, id, type, value, upcoming, soon, expired}] sorted oldest first.
+def _found_text(by: str, what: str) -> str:
+    if by == "added by you":
+        return f"{what} added by you"
+    if by in ("imported list", "pasted"):
+        return f"{what} {'imported from a list' if by == 'imported list' else 'pasted in'}"
+    return f"{what} found by {by}" if by else f"{what} added to the graph"
 
-    "found" events from a single transform run are collapsed into one line so a 1,500-subdomain
-    result doesn't drown everything else.
+
+def events(graph: dict, now: datetime | None = None) -> list[dict]:
+    """[{when, kind, text, id, type, value, upcoming, soon, expired, ids?}] sorted oldest first.
+
+    Entities from the same source (a transform run, an imported list) that arrived within a couple of
+    minutes of each other are one event, so a 1,500-subdomain result doesn't drown everything else.
     """
     now = now or datetime.now(timezone.utc)
-    out, found_runs = [], {}
+    out, found = [], []
     for n in flatten(graph)["elements"]["nodes"]:
         d = n.get("data", {})
         if d.get("group") or not d.get("id"):
@@ -71,31 +98,38 @@ def events(graph: dict, now: datetime | None = None) -> list[dict]:
             when = parse_date(p.get(prop))
             if when is None:
                 continue
+            ev = {"when": when, "kind": kind, "id": d["id"], "type": d.get("type", ""), "value": value,
+                  "upcoming": when > now}
             if prop == "found_at":
-                by = str(p.get("found_by") or "")
-                key = (by.split(" on ", 1)[0], when.replace(second=0, microsecond=0)) if " on " in by else None
-                if key:  # one line per transform run
-                    run = found_runs.get(key)
-                    if run:
-                        run["ids"].append(d["id"])
-                        continue
-                    found_runs[key] = run = {"ids": [d["id"]], "by": by}
-                text = f"{value} found by {by}" if by else sentence.format(v=value)
-            else:
-                text = sentence.format(v=value)
-            ev = {"when": when.isoformat(), "kind": kind, "text": text, "id": d["id"],
-                  "type": d.get("type", ""), "value": value, "upcoming": when > now}
+                ev["by"] = str(p.get("found_by") or "")
+                found.append(ev)
+                continue
+            ev["text"] = sentence.format(v=value)
             if prop in EXPIRY_PROPS:
                 ev["expired"] = when <= now
                 ev["soon"] = now < when <= now + SOON
-            if prop == "found_at" and key:
-                ev["_run"] = key
             out.append(ev)
-    for ev in out:  # fill in collapsed runs
-        key = ev.pop("_run", None)
-        if key and len(found_runs[key]["ids"]) > 1:
-            run = found_runs[key]
-            ev["ids"] = run["ids"]
-            ev["text"] = f"{len(run['ids'])} entities found by {run['by']}"
+    # group "found" events: same source, each within RUN_GAP of the previous one
+    last: dict[str, dict] = {}
+    for ev in sorted(found, key=lambda e: e["when"]):
+        run = last.get(ev["by"])
+        if run and ev["when"] - run["_end"] <= RUN_GAP:
+            run["ids"].append(ev["id"])
+            run["_end"] = ev["when"]
+            continue
+        ev["ids"], ev["_end"] = [ev["id"]], ev["when"]
+        last[ev["by"]] = ev
+        out.append(ev)
+    for ev in out:
+        if "by" in ev:
+            by = ev.pop("by")
+            ev.pop("_end")
+            if len(ev["ids"]) > 1:
+                ev["text"] = _found_text(by, f"{len(ev['ids'])} entities")
+            else:
+                ev["text"] = _found_text(by, ev["value"])
+                del ev["ids"]
     out.sort(key=lambda e: e["when"])
+    for ev in out:
+        ev["when"] = ev["when"].isoformat()
     return out

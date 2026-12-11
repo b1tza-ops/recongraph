@@ -99,7 +99,7 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
   saved in the project file (the CLI and monitors keep them too) and appear at the top of the HTML report.
 - **Timeline** (Timeline tab): every dated event, with what you found and when, domain registration and expiry, and
   certificates issued and expiring. Upcoming events come first; anything expiring within 30 days or already
-  expired is marked. Results from one transform run are grouped into one line, and you can filter by event type.
+  expired is marked. Everything from one source (a transform run, an imported list) is grouped into one line, and you can filter by event type.
   Click an event to show it on the graph. Expiring and expired dates are also listed in the report's **Key dates**.
 - **Projects**: the buttons at the top left are **New project**, **Open**, **Save**, **Save as** and **Delete project**.
   The window title shows the open project (with • for unsaved changes). Ctrl+S saves to it directly,

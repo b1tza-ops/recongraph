@@ -20,6 +20,7 @@ const $ = (id) => document.getElementById(id);
 let bridge = null, jobSeq = 0, dirty = false, stopGen = 0;
 let graphGen = 0; const jobGen = new Map();
 let caseNotes = "";  // the project's case notes (Notes tab), saved in the file
+let offerRestore = null;  // autosaved session found at startup: offered on the home screen until the graph changes
 function graphReplaced() { graphGen++; hidePath(); }  // bumped when the whole graph is replaced (new / open / delete project): older results are dropped
 let batchTotal = 0, batchDone = 0;            // progress of the current burst of work
 const JOB_TIMEOUT_MS = 180000;                // a job still running after this is given up on
@@ -441,6 +442,7 @@ function renderRecent(list) {
   grp.hidden = !recentFiles.length;
 }
 function markDirty() {
+  offerRestore = null;  // the next autosave overwrites the old session: stop offering it
   dirty = true;  // autosave
   if (!unsaved) { unsaved = true; updateTitle(); }
 }
@@ -1028,7 +1030,7 @@ function clearCompare() { cy.nodes().removeClass("new"); $("listNew").checked = 
   $("listNew").parentElement.hidden = true; scheduleList(); }
 
 /* ---------- path finder: how do two entities connect? ---------- */
-let pathRoutes = [], pathIdx = 0, pathAvoided = false;
+let pathRoutes = [], pathIdx = 0, pathAvoided = false, pathIds = new Set();
 const routeKey = (p) => p.edges().map((e) => e.id()).sort().join("|");
 function isDismissedNode(n) { return tagsOf(n.data("props")).includes("false positive"); }
 // up to `max` different routes, shortest first; skips false positives when there's another way round
@@ -1036,9 +1038,12 @@ function routesBetween(a, b, max = 3) {
   const fp = cy.nodes().filter((n) => n !== a && n !== b && isDismissedNode(n));
   const search = (eles) => eles.aStar({ root: a, goal: b, directed: false });
   let base = cy.elements().not(fp).not(fp.connectedEdges());
-  let best = search(base);
-  let avoided = fp.nonempty() && best.found;
-  if (!best.found && fp.nonempty()) { base = cy.elements(); best = search(base); avoided = false; }
+  let best = search(base), avoided = false;
+  if (fp.nonempty()) {
+    const direct = search(cy.elements());  // would the plain shortest route have gone through a false positive?
+    if (!best.found) { base = cy.elements(); best = direct; }
+    else avoided = direct.found && direct.path.nodes().some((n) => n !== a && n !== b && isDismissedNode(n));
+  }
   if (!best.found) return { routes: [], avoided: false };
   const seen = new Set([routeKey(best.path)]), others = [];
   best.path.edges().forEach((e) => {                  // detours: the best route without one of its links
@@ -1068,6 +1073,7 @@ function showPath() {
 }
 function drawRoute() {
   const path = pathRoutes[pathIdx];
+  pathIds = new Set(path.map((x) => x.id()));
   cy.elements().removeClass("path dim");
   path.addClass("path");
   cy.elements().not(path).addClass("dim");
@@ -1080,7 +1086,8 @@ function drawRoute() {
   $("pathSteps").replaceChildren();
   log(`Path (${edges.length} hop${edges.length === 1 ? "" : "s"}): ` +
       nodes.map((n) => n.data("value")).join(" → ") + "   (Esc to clear)", "ok");
-  const payload = { path: { nodes: nodes.map(plainData),
+  const asData = (n) => (n.data("group") ? { ...plainData(n), value: n.data("label") } : plainData(n));
+  const payload = { path: { nodes: nodes.map(asData),
     edges: edges.map((e) => ({ label: e.data("label"), source: e.source().id(), target: e.target().id() })) } };
   const shown = pathIdx;
   bridge.explain(JSON.stringify(payload), (raw) => {
@@ -1100,15 +1107,21 @@ function drawRoute() {
 }
 function hidePath() {
   if (!$("pathBox").hidden) cy.elements().removeClass("path dim");
-  $("pathBox").hidden = true; pathRoutes = [];
+  $("pathBox").hidden = true; pathRoutes = []; pathIds = new Set();
 }
+// part of the route was deleted (or undone): the explanation no longer holds
+cy.on("remove", (e) => {
+  if (!pathIds.has(e.target.id())) return;
+  pathIds = new Set();
+  setTimeout(() => { hidePath(); log("Path cleared: part of the route was removed", "warn"); }, 0);
+});
 $("pathFindBtn").onclick = showPath;
 $("pathClose").onclick = () => { hidePath(); showDetails(); };
 $("pathOther").onclick = () => { if (pathRoutes.length) { pathIdx = (pathIdx + 1) % pathRoutes.length; drawRoute(); } };
 
 function clearHighlights() {
   cy.elements().removeClass("path dim hit");
-  $("pathBox").hidden = true; pathRoutes = [];
+  $("pathBox").hidden = true; pathRoutes = []; pathIds = new Set();
   $("filter").value = ""; $("findCount").textContent = ""; findMatches = []; findIdx = -1;
 }
 
@@ -1723,11 +1736,13 @@ function renderTimeline() {
 cy.on("add remove data", scheduleTimeline);
 // select entities by id, unfolding any "+N" group they're in
 function revealEntities(ids) {
-  const want = new Set(ids);
+  const want = new Set(ids), holders = [];
   cy.nodes("[?group]").forEach((g) => {
-    if ((g.data("members") || []).some((m) => want.has(m.node.data.id))) expandGroup(g, { quiet: true });
+    if (!(g.data("members") || []).some((m) => want.has(m.node.data.id))) return;
+    if (ids.length === 1) expandGroup(g, { quiet: true });  // one entity: unfold its group, like the Entities tab
+    else holders.push(g);                                   // many: select the group, don't undo the grouping
   });
-  const nodes = cy.nodes().filter((n) => want.has(n.id()));
+  const nodes = cy.nodes().filter((n) => want.has(n.id())).union(cy.collection(holders));
   if (nodes.empty()) return log("That entity is no longer in the graph", "warn");
   cy.nodes().unselect(); nodes.select();
   if (nodes.length === 1) cy.animate({ center: { eles: nodes } }, { duration: 250 });
@@ -1735,7 +1750,6 @@ function revealEntities(ids) {
 }
 
 /* ---------- projects home screen ---------- */
-let offerRestore = null;  // autosaved session found at startup: offered on the home screen
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const entitiesWord = (n) => `${n} ${n === 1 ? "entity" : "entities"}`;
 function relTime(iso) {
@@ -1762,9 +1776,7 @@ function openHome() {
   renderHome();
 }
 function closeHome() {
-  if ($("home").hidden) return;
   $("home").hidden = true;
-  offerRestore = null;  // the choice has been made
 }
 function renderHome() {
   bridge.projectSummaries((raw) => {
