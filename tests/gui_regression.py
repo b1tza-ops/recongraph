@@ -541,19 +541,52 @@ def s_big_import_check():
     js("$('externalCloseBtn').click(); null")
 
 
+@step(300)
+def s_hostile_file():
+    # regression: node values and types from a shared/crafted file were inserted into the page as HTML
+    evil = '"><img src=x onerror="window.__pwned=1">'
+    g = {"elements": {"nodes": [
+        {"data": {"id": "URL:https://x.test/a", "type": "URL", "value": "https://x.test/a" + evil,
+                  "props": {"screenshot": "data:image/png;base64,iVBORw0KGgo=" + evil}}},
+        {"data": {"id": "Evil:1", "type": "<img src=x onerror=window.__pwned=2>", "value": "x", "props": {}}}],
+        "edges": []}}
+    js(f"window.__pwned = 0; loadGraphText({json.dumps(json.dumps(g))}); "
+       "cy.getElementById('URL:https://x.test/a').select(); setTab(true); renderList(); setTab(false); null")
+
+
+@step(800)
+def s_hostile_check():
+    js_check("crafted values/types can't inject HTML into the app",
+             "window.__pwned === 0 && document.querySelectorAll('img[src=\"x\"]').length === 0")
+    js("undo(); null")  # back to the graph from before the crafted file
+
+
 @step(500)
 def s_close():
     w.close()  # should autosave via closeEvent, then quit
 
 
 def finish():
-    autosave = os.path.join(os.environ["XDG_DATA_HOME"], "recongraph", "autosave.json")
-    check("autosave written on close", os.path.exists(autosave) and
-          len(json.load(open(autosave))["elements"]["nodes"]) > 10)
-    failed = [c for c in CHECKS if not c[1]]
-    print(f"\n{len(CHECKS) - len(failed)}/{len(CHECKS)} GUI checks passed", flush=True)
-    w.bridge.pool.shutdown(wait=False, cancel_futures=True)
-    os._exit(1 if failed else 0)
+    # always exits: an exception here used to leave the process (and CI) hanging until the timeout
+    code = 1
+    try:
+        autosave = os.path.join(os.environ["XDG_DATA_HOME"], "recongraph", "autosave.json")
+        try:
+            with open(autosave, encoding="utf-8") as f:
+                saved = len(json.load(f)["elements"]["nodes"])
+        except (OSError, ValueError, KeyError) as ex:
+            saved, why = 0, f"{type(ex).__name__}: {ex}"
+        else:
+            why = f"{saved} nodes"
+        check("autosave written on close", saved > 10, why)
+        failed = [c for c in CHECKS if not c[1]]
+        print(f"\n{len(CHECKS) - len(failed)}/{len(CHECKS)} GUI checks passed", flush=True)
+        code = 1 if failed else 0
+    except Exception as ex:  # noqa: BLE001
+        print(f"GUI test runner error: {type(ex).__name__}: {ex}", flush=True)
+    finally:
+        w.bridge.pool.shutdown(wait=False, cancel_futures=True)
+        os._exit(code)
 
 
 # On a loaded CI runner everything is slower; RG_TEST_SLOWDOWN scales every wait.
@@ -571,6 +604,7 @@ def run_steps(i=0):
     QTimer.singleShot(int(delay * SLOWDOWN), go)
 
 
+QTimer.singleShot(300_000, lambda: (print("GUI test runner: gave up after 5 minutes", flush=True), finish()))
 qa.aboutToQuit.connect(finish)
 w.view.loadFinished.connect(lambda ok: run_steps())
 qa.exec()

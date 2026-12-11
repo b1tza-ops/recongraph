@@ -552,8 +552,14 @@ async function showDetails() {
   $("dValue").textContent = n.data("value");
   const { notes, screenshot, ...rest } = n.data("props") || {};
   $("dProps").textContent = JSON.stringify(rest, null, 2);
-  $("dShot").innerHTML = screenshot
-    ? `<img src="${screenshot}" alt="screenshot of ${n.data("value")}">` : "";
+  // built with DOM properties, never HTML: node values come from outside (URLs, imports, shared files)
+  $("dShot").replaceChildren();
+  if (typeof screenshot === "string" && screenshot.startsWith("data:image/")) {
+    const img = document.createElement("img");
+    img.src = screenshot;
+    img.alt = `screenshot of ${n.data("value")}`;
+    $("dShot").appendChild(img);
+  }
   $("dShot").hidden = !screenshot;
   $("dNotes").value = notes || "";
   $("dNotes").dataset.node = n.id();
@@ -735,8 +741,7 @@ function renderList() {
   const sel = $("listType"), cur = sel.value;
   const all = allEntityData();                      // includes members folded inside "+N" groups
   const types = [...new Set(all.map((e) => e.data.type))].sort();
-  sel.innerHTML = '<option value="">All types</option>' + types.map((t) =>
-    `<option>${t}</option>`).join("");
+  sel.replaceChildren(new Option("All types", ""), ...types.map((t) => new Option(t, t)));  // text only
   sel.value = types.includes(cur) ? cur : "";
   const q = $("listFilter").value.trim().toLowerCase(), onlyFlag = $("listFlagged").checked,
         onlyNew = $("listNew").checked;
