@@ -13,7 +13,15 @@
 <body>
 <header id="toolbar">
   <span class="brand">ReconGraph</span>
+  <span class="projbar" role="group" aria-label="Project">
+    <button id="projNew" title="Create a new, empty project">＋ New project</button>
+    <button id="projOpen" title="Open a saved project (Ctrl+O)">Open</button>
+    <button id="projSave" title="Save the project (Ctrl+S)">Save</button>
+    <button id="projSaveAs" title="Save the project to a new file (Ctrl+Shift+S)">Save as</button>
+    <button id="projDelete" class="danger-outline" title="Delete this project's file" disabled>Delete project</button>
+  </span>
   <span id="fileName" class="filename">Untitled investigation</span>
+  <span class="sep"></span>
   <select id="newType" title="Entity type"></select>
   <input id="newValue" placeholder="example.com, 1.2.3.4 … (paste many at once)" spellcheck="false">
   <button id="addBtn" class="primary">Add</button>
@@ -23,7 +31,7 @@
     <option value="breadthfirst">Layout: tree</option><option value="grid">Layout: grid</option>
     <option value="circle">Layout: circle</option></select>
   <button id="fitBtn" title="Fit to screen (F)">Fit</button>
-  <button id="deleteBtn" title="Delete selected (Del)">Delete</button>
+  <button id="deleteBtn" title="Delete the selected entities from the graph (Del)">Delete selected</button>
   <button id="linkBtn" title="Link two selected nodes">Link</button>
   <button id="undoBtn" class="icon" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
   <button id="redoBtn" class="icon" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" aria-label="Redo">↷</button>
@@ -32,7 +40,7 @@
     <option value="">File ▾</option><option value="open">Open… (Ctrl+O)</option><option value="save">Save (Ctrl+S)</option>
     <option value="saveas">Save as… (Ctrl+Shift+S)</option>
     <optgroup id="recentGroup" label="Recent" hidden></optgroup>
-    <option value="import">Import list…</option><option value="new">New investigation</option>
+    <option value="import">Import list…</option><option value="new">New project</option>
     <option value="compare">Compare with saved…</option><option value="clearcache">Clear results cache</option>
     <option disabled>──────────</option>
     <option value="report">Export HTML report…</option><option value="csv">Export CSV…</option>

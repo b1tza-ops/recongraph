@@ -430,6 +430,8 @@ function onFileState(raw) {
     return o;
   }));
   grp.hidden = !recentFiles.length;
+  $("projDelete").disabled = !currentFile;
+  $("projDelete").title = currentFile ? `Delete ${currentFile} (moves it to the bin)` : "Save the project first — there's no file to delete yet";
   updateTitle();
 }
 function markDirty() {
@@ -1051,7 +1053,8 @@ async function buildCommands() {
   [["Layout: organic", "cose"], ["Layout: rings (from targets)", "rings"], ["Layout: by degree", "concentric"], ["Layout: tree", "breadthfirst"],
    ["Layout: grid", "grid"], ["Layout: circle", "circle"]].forEach(([l, v]) =>
     cmds.push({ label: l, run: () => { $("layoutSel").value = v; layout(); } }));
-  [["Open…", "open"], ["Save…", "save"], ["Import list…", "import"], ["New investigation", "new"],
+  [["New project", "new"], ["Open project…", "open"], ["Save project", "save"], ["Save project as…", "saveas"],
+   ["Delete project…", "deleteproject"], ["Import list…", "import"],
    ["Compare with saved investigation…", "compare"], ["Clear comparison", "clearcompare"],
    ["Export HTML report…", "report"], ["Export CSV…", "csv"], ["Export PNG…", "png"],
    ["Clear results cache", "clearcache"], ["Settings / API keys", "settings"]].forEach(([l, a]) =>
@@ -1251,7 +1254,7 @@ function addFromInput() {
   return addMany(text, $("newType").value);
 }
 function newInvestigation() {
-  if (cy.nodes().length && !confirm("Clear the graph and start a new investigation? (Undo can bring it back)")) return;
+  if (cy.nodes().length && !confirm("Start a new project? This clears the graph (Undo can bring it back).")) return;
   snapshot(); cy.elements().remove(); updateCounts(); showDetails();
   bridge.newFile();  // the next Ctrl+S asks for a new file name
 }
@@ -1524,6 +1527,7 @@ const FILE_ACTIONS = {
   saveas: () => { bridge.saveGraphAs(graphJson()); },
   import: () => bridge.importList(),
   new: newInvestigation,
+  deleteproject: () => { if (!currentFile) return log("This project hasn't been saved yet — nothing to delete.", "warn"); bridge.deleteProject(); },
   png: () => bridge.exportPng(cy.png({ full: true, scale: 2, bg: "#0f1218" })),
   report: () => bridge.exportReport(graphJson(), cy.png({ full: true, scale: 1.5, bg: "#0f1218", maxWidth: 2400 })),
   csv: () => bridge.exportCsv(graphJson()),
@@ -1533,6 +1537,16 @@ const FILE_ACTIONS = {
   palette: () => openPalette(),
   settings: () => $("settingsBtn").click(),
 };
+$("projNew").onclick = () => FILE_ACTIONS.new();
+$("projOpen").onclick = () => FILE_ACTIONS.open();
+$("projSave").onclick = () => FILE_ACTIONS.save();
+$("projSaveAs").onclick = () => FILE_ACTIONS.saveas();
+$("projDelete").onclick = () => FILE_ACTIONS.deleteproject();
+function onProjectDeleted(raw) {
+  const { name, trashed } = JSON.parse(raw);
+  snapshot(); cy.elements().remove(); updateCounts(); showDetails();  // Undo brings the graph back (then Save as)
+  log(`Deleted project ${name}${trashed ? " (moved to the bin)" : ""}. Undo restores the graph if you want to save it again.`, "ok");
+}
 $("fileSel").onchange = (e) => {
   const a = e.target.value; e.target.value = "";
   if (a.startsWith("recent:")) { const f = recentFiles[+a.slice(7)]; if (f) bridge.openPath(f.path); return; }
@@ -1730,6 +1744,7 @@ if (typeof QWebChannel === "undefined") {
     bridge.listImported.connect((text) => addMany(text, "Auto", "imported list"));
     bridge.compareLoaded.connect(onCompare);
     bridge.fileState.connect(onFileState);
+    bridge.projectDeleted.connect(onProjectDeleted);
     bridge.reportDropped.connect(onReportDropped);
     bridge.requestFileState();
     bridge.monitorsChanged.connect(() => { if (!$("monView").hidden) renderMonitors(); });

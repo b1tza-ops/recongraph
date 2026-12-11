@@ -10,14 +10,14 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
-from PySide6.QtCore import QEvent, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QFile, QObject, QUrl, Signal, Slot
 import shutil
 import subprocess
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QWidget
 
 from . import cache, config, monitor, plugins, report
 from .csvexport import graph_to_csv
@@ -35,6 +35,7 @@ class Bridge(QObject):
     transformFailed = Signal(str)
     graphLoaded = Signal(str)
     listImported = Signal(str)
+    projectDeleted = Signal(str)  # {"name", "trashed"} after the open project's file is deleted
     fileState = Signal(str)   # {"name", "saved", "error", "recent"} after open/save/new
     reportDropped = Signal(str)  # {"source", "name"}: a report was dropped, ask for its target
     compareLoaded = Signal(str)
@@ -451,6 +452,36 @@ class Bridge(QObject):
         self.current_path = None
         self._file_state(saved=True)
 
+    @Slot()
+    def deleteProject(self):
+        """Delete the open project's file (after asking). It goes to the bin where the OS has one."""
+        path = self.current_path
+        if path is None:
+            self._file_state(error="This project hasn't been saved to a file yet, so there's nothing to delete. "
+                                   "Use New to clear the graph.")
+            return
+        answer = QMessageBox.question(
+            self.window, "Delete project",
+            f"Delete the project \u201c{path.name}\u201d?\n\n{path}\n\n"
+            "The file is moved to the bin (Trash) and the graph is closed.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        trashed = False
+        try:
+            trashed = QFile.moveToTrash(str(path))
+            if isinstance(trashed, tuple):  # some PySide6 versions return (ok, path_in_trash)
+                trashed = trashed[0]
+            if not trashed:
+                path.unlink()
+        except OSError as ex:
+            self._file_state(error=f"Couldn't delete {path.name}: {ex.strerror or ex}")
+            return
+        forget_recent(path)
+        self.current_path = None
+        self.projectDeleted.emit(json.dumps({"name": path.name, "trashed": bool(trashed)}))
+        self._file_state(saved=True)
+
     @Slot(str)
     def setTitle(self, title: str):
         self.window.setWindowTitle(title[:200])
@@ -569,6 +600,14 @@ def remember_recent(path: Path) -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         RECENT.write_text(json.dumps(items[:MAX_RECENT]), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def forget_recent(path: Path) -> None:
+    items = [str(p) for p in recent_files() if p.resolve() != path.resolve()]
+    try:
+        RECENT.write_text(json.dumps(items), encoding="utf-8")
     except OSError:
         pass
 

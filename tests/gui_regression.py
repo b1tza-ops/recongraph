@@ -893,6 +893,42 @@ def s_group_menu():
     js("hideCtx(); null")
 
 
+# ---------------------------------------------------------------- project buttons
+@step(800)
+def s_project_buttons():
+    js_check("project toolbar has New / Open / Save / Save as / Delete project",
+             "['projNew','projOpen','projSave','projSaveAs','projDelete'].every(id => $(id) && $(id).offsetWidth > 0)")
+    js_check("Delete project is enabled once the project has a file", "!$('projDelete').disabled")
+    appmod.QMessageBox.question = staticmethod(lambda *a, **k: appmod.QMessageBox.No)
+    js("$('projDelete').click(); null")
+
+
+@step(800)
+def s_project_delete_cancel():
+    f = os.path.join(TMP, "elsewhere", "case.rgraph.json")
+    check("cancelling Delete project keeps the file", os.path.exists(f))
+    js_check("cancelling keeps the graph", "cy.nodes().length > 0")
+    appmod.QMessageBox.question = staticmethod(lambda *a, **k: appmod.QMessageBox.Yes)
+    js("window._beforeDelete = cy.nodes().length; $('projDelete').click(); null")
+
+
+@step(1200)
+def s_project_delete():
+    f = os.path.join(TMP, "elsewhere", "case.rgraph.json")
+    check("Delete project removes the file", not os.path.exists(f))
+    check("the window is back to an untitled project", "Untitled" in w.windowTitle(), w.windowTitle())
+    js_check("deleting closes the graph", "cy.nodes().length === 0")
+    js_check("Delete project is disabled with no file", "$('projDelete').disabled")
+    js_check("deleted project leaves the recent list",
+             "![...$('recentGroup').querySelectorAll('option')].some(o => o.title.includes('elsewhere'))")
+    js("undo(); null")
+
+
+@step(800)
+def s_project_delete_undo():
+    js_check("Undo brings the deleted project's graph back", "cy.nodes().length === window._beforeDelete")
+
+
 @step(200)
 def s_last_count():
     js("cy.nodes().length", lambda n: ON_SCREEN.append(n))  # keep this the last step before closing

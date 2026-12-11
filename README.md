@@ -89,8 +89,10 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
   ffuf/Gobuster report (you only enter the target). Press **?** for every shortcut.
 - **Hover** any node for a one-line explanation. The panel shows each entity's **Source**: which transform,
   import or person added it, and when.
-- **Files**: the window title shows the open investigation (with • for unsaved changes). Ctrl+S saves to it
-  directly, Ctrl+Shift+S saves as, and File ▾ lists recent files.
+- **Projects**: the buttons at the top left are **New project**, **Open**, **Save**, **Save as** and **Delete project**.
+  The window title shows the open project (with • for unsaved changes). Ctrl+S saves to it directly,
+  Ctrl+Shift+S saves as, and File ▾ lists recent files. **Delete project** asks first, moves the file to the bin
+  (Trash) and closes the graph; Undo brings the graph back if you change your mind, so you can save it again.
 - **Tags**: mark entities ✓ *reviewed*, ★ *interesting*, ✗ *false positive* or ◎ *in scope* (keys **1–4**, the chips
   in the panel, right-click or Ctrl+K), or type your own. Tags show next to the name and filter the Entities tab.
   A **false positive** is dismissed everywhere: it fades, loses its red flag, and is left out of the report,
