@@ -71,7 +71,10 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
 - **Ctrl+K command palette**: type a few letters to run any transform, machine, layout, export or selection on the current selection.
 - **Results cache**: repeat lookups (12 h) come from `~/.cache/recongraph`, so they're instant and don't use API quota. **Shift+click** a transform (or Shift+Enter in the palette) to fetch fresh. Clear it from File ▾.
 - **Compare with saved…** (File ▾): diff the current graph against an older save. New entities glow green, and the log lists what's new, what's gone and what's newly flagged. Use "New since compare" in the Entities tab to list them. Good for re-scanning a target weekly.
-- **Path finder**: select two nodes → right-click → *Show path* (or Ctrl+K). Press Esc to clear.
+- **Path finder**: select two entities and click **Find how they connect** (or right-click, or Ctrl+K). The route
+  lights up and the panel explains it step by step in plain English. For example: "a.com and b.com share the same
+  server (IP address): 1.2.3.4". **Another route** shows up to 3 different routes. Entities you've marked false
+  positive are avoided when there's another way round. Press Esc to clear.
 - **Entities tab** (right panel): a searchable, sortable list of everything on the graph, with filters by type and "flagged only". Click a row to jump to that node.
 - **Layout** picker: organic, rings (from targets), by degree, tree, grid, circle. *Organic* switches to *rings*
   automatically above 500 entities. That keeps big investigations fast: 1,800 entities lay out in about 1 s.
@@ -89,6 +92,15 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
   ffuf/Gobuster report (you only enter the target). Press **?** for every shortcut.
 - **Hover** any node for a one-line explanation. The panel shows each entity's **Source**: which transform,
   import or person added it, and when.
+- **Projects home screen** (⌂ Projects): a card for each recent project with its entities, links, flagged items,
+  targets and the start of its case notes. Click a card to open it; ✕ removes it from the list without touching the
+  file. When you start the app, you land here, with **Continue your last session** if there's unsaved work.
+- **Case notes** (Notes tab): notes for the whole project, such as scope, what you've checked and next steps. They're
+  saved in the project file (the CLI and monitors keep them too) and appear at the top of the HTML report.
+- **Timeline** (Timeline tab): every dated event, with what you found and when, domain registration and expiry, and
+  certificates issued and expiring. Upcoming events come first; anything expiring within 30 days or already
+  expired is marked. Results from one transform run are grouped into one line, and you can filter by event type.
+  Click an event to show it on the graph. Expiring and expired dates are also listed in the report's **Key dates**.
 - **Projects**: the buttons at the top left are **New project**, **Open**, **Save**, **Save as** and **Delete project**.
   The window title shows the open project (with • for unsaved changes). Ctrl+S saves to it directly,
   Ctrl+Shift+S saves as, and File ▾ lists recent files. **Delete project** asks first, moves the file to the bin

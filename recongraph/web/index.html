@@ -14,6 +14,7 @@
 <header id="toolbar">
   <span class="brand">ReconGraph</span>
   <span class="projbar" role="group" aria-label="Project">
+    <button id="projHome" title="All your projects (home screen)">⌂ Projects</button>
     <button id="projNew" title="Create a new, empty project">＋ New project</button>
     <button id="projOpen" title="Open a saved project (Ctrl+O)">Open</button>
     <button id="projSave" title="Save the project (Ctrl+S)">Save</button>
@@ -61,7 +62,15 @@
   <div id="cy"></div>
   <div id="legend" hidden></div>
   <aside id="panel">
-    <div class="tabs"><button id="tabDetails" class="on">Details</button><button id="tabList">Entities</button><button id="tabMon">Monitors</button></div>
+    <div class="tabs"><button id="tabDetails" class="on">Details</button><button id="tabList">Entities</button><button id="tabTime">Timeline</button><button id="tabNotes" title="Case notes for the whole project">Notes</button><button id="tabMon">Monitors</button></div>
+    <div id="notesView" hidden>
+      <textarea id="caseNotes" spellcheck="true" placeholder="Notes for the whole project: scope, what you've checked, findings, next steps…"></textarea>
+      <p class="muted small">Saved with the project and included at the top of the HTML report. Notes on a single entity go in its Details.</p>
+    </div>
+    <div id="timeView" hidden>
+      <div id="timeKinds" class="chips" role="group" aria-label="Show"></div>
+      <div id="timeBody"></div>
+    </div>
     <div id="monView" hidden>
       <button id="newMonBtn" class="primary" style="width:100%">+ Monitor this investigation</button>
       <p class="muted" style="margin:8px 0">Re-scans your targets on a schedule and notifies you when something changes. Runs while the app is open.</p>
@@ -76,6 +85,13 @@
       <div id="listBody"></div>
     </div>
     <div id="detailView">
+    <div id="pathHint" class="pathhint" hidden>2 entities selected · <button id="pathFindBtn" class="primary">Find how they connect</button></div>
+    <div id="pathBox" class="pathbox" hidden>
+      <div class="pb-head"><b id="pathTitle"></b><button id="pathClose" class="icon" title="Clear (Esc)" aria-label="Clear path">✕</button></div>
+      <p id="pathSummary"></p>
+      <ol id="pathSteps"></ol>
+      <div class="row"><button id="pathOther" title="Show a different route between the same two">Another route</button><span id="pathCount" class="muted small"></span></div>
+    </div>
     <div id="empty" class="muted">Add an entity, then right-click it (or select it) to run transforms.<br><br>
       Tip: select several nodes and run a transform from this panel to run it on all of them.</div>
     <div id="details" hidden>
@@ -106,6 +122,20 @@
   </aside>
 </main>
 
+<div id="home" hidden>
+  <div class="home-inner">
+    <div class="home-head">
+      <div><h1>Projects</h1><p class="muted">Pick up where you left off, or start something new.</p></div>
+      <div class="home-actions">
+        <button id="homeNew" class="primary">＋ New project</button>
+        <button id="homeOpen">Open a file…</button>
+        <button id="homeClose" title="Back to the graph (Esc)">Back to graph</button>
+      </div>
+    </div>
+    <div id="homeMsg" class="home-msg" role="status"></div>
+    <div id="homeCards" class="home-cards"></div>
+  </div>
+</div>
 <footer id="log"></footer>
 <div id="ctx" hidden></div>
 <div id="tip" class="tip" hidden></div>

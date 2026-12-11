@@ -20,6 +20,9 @@ def _fmt(v) -> str:
 
 def build(graph: dict, png_data_url: str = "") -> str:
     from .engine import flatten
+    from .timeline import events
+    notes = graph.get("notes") if isinstance(graph.get("notes"), str) else ""
+    expiries = [e for e in events(graph) if "expired" in e and (e["expired"] or e["soon"])]
     graph = flatten(graph)  # include entities hidden inside collapsed "+N" groups
     nodes = [e["data"] for e in graph.get("elements", {}).get("nodes", [])]
     edges = [e["data"] for e in graph.get("elements", {}).get("edges", [])]
@@ -74,7 +77,8 @@ def build(graph: dict, png_data_url: str = "") -> str:
 h1{{margin-bottom:0}} .muted{{color:#64748b}} table{{border-collapse:collapse;width:100%;margin:8px 0 24px}}
 th,td{{border:1px solid #e2e8f0;padding:6px 8px;text-align:left;vertical-align:top;font-size:13px}}
 th{{background:#f1f5f9}} img{{max-width:100%;border:1px solid #e2e8f0;border-radius:6px;background:#0f1218}}
-.f td:first-child{{white-space:nowrap}} code{{font-size:12px}}</style></head><body>
+.f td:first-child{{white-space:nowrap}} code{{font-size:12px}}
+.notes{{white-space:pre-wrap;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px}}</style></head><body>
 <h1>ReconGraph report</h1><p class="muted">Generated {datetime.now():%d %b %Y %H:%M} ·
 {len(nodes)} entities · {len(edges)} links</p>"""]
     if png_data_url:
@@ -82,6 +86,14 @@ th{{background:#f1f5f9}} img{{max-width:100%;border:1px solid #e2e8f0;border-rad
     out.append("<h2>Summary</h2><table><tr>" +
                "".join(f"<th>{escape(t)}</th>" for t in ORDER if groups.get(t)) + "</tr><tr>" +
                "".join(f"<td>{len(groups[t])}</td>" for t in ORDER if groups.get(t)) + "</tr></table>")
+    if notes.strip():
+        out.append(f'<h2>Case notes</h2><div class="notes">{escape(notes.strip())}</div>')
+    if expiries:
+        out.append('<h2>Key dates</h2><table class="f"><tr><th>Date</th><th>What</th></tr>')
+        out += [f"<tr><td>{escape(e['when'][:10])}</td><td>{escape(e['text'])}"
+                f"{' — <b>already expired</b>' if e['expired'] else ' — <b>within 30 days</b>'}</td></tr>"
+                for e in expiries]
+        out.append("</table>")
     tag_counts: dict[str, int] = {}
     for n in nodes:
         for t in tags_of(n.get("props") or {}):

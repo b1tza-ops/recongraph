@@ -93,6 +93,7 @@ class Graph:
         self.nodes: dict[str, dict] = {}
         self.edges: dict[str, dict] = {}
         self._lock = threading.Lock()
+        self.notes = ""  # the project's case notes, carried through load/save
 
     # ---- building ----
     def add(self, etype: str, value: str, props: dict | None = None) -> str:
@@ -120,9 +121,12 @@ class Graph:
     def to_json(self) -> dict:
         for n in self.nodes.values():
             n["flag"] = is_flagged(n["props"])
-        return {"app": "ReconGraph", "version": 2, "elements": {
+        out = {"app": "ReconGraph", "version": 2, "elements": {
             "nodes": [{"group": "nodes", "data": n} for n in self.nodes.values()],
             "edges": [{"group": "edges", "data": e} for e in self.edges.values()]}}
+        if self.notes:
+            out["notes"] = self.notes
+        return out
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(self.to_json(), indent=1, default=str), encoding="utf-8")
@@ -131,6 +135,8 @@ class Graph:
     def load(cls, path_or_dict) -> "Graph":
         g = cls()
         data = path_or_dict if isinstance(path_or_dict, dict) else json.loads(Path(path_or_dict).read_text("utf-8"))
+        if isinstance(data.get("notes"), str):
+            g.notes = data["notes"]
         data = flatten(data)
         for n in data.get("elements", {}).get("nodes", []):
             d = n["data"]

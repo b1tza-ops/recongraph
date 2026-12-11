@@ -18,7 +18,9 @@ const STYLE = {
 const MAX_PARALLEL = 6;
 const $ = (id) => document.getElementById(id);
 let bridge = null, jobSeq = 0, dirty = false, stopGen = 0;
-let graphGen = 0; const jobGen = new Map();  // bumped when the whole graph is replaced (new / open / delete project): older results are dropped
+let graphGen = 0; const jobGen = new Map();
+let caseNotes = "";  // the project's case notes (Notes tab), saved in the file
+function graphReplaced() { graphGen++; hidePath(); }  // bumped when the whole graph is replaced (new / open / delete project): older results are dropped
 let batchTotal = 0, batchDone = 0;            // progress of the current burst of work
 const JOB_TIMEOUT_MS = 180000;                // a job still running after this is given up on
 const pending = new Map();   // jobId -> { nodeId, resolve }
@@ -417,11 +419,17 @@ function updateTitle() {
 }
 function onFileState(raw) {
   const st = JSON.parse(raw);
-  if (st.error) { log(st.error, "err"); return; }
+  if (st.error) { log(st.error, "err"); if (!$("home").hidden) $("homeMsg").textContent = st.error; return; }
   currentFile = st.name;
   unsaved = !st.saved;
   if (st.saved && st.name) log(`Saved/opened ${st.name}`, "ok");
-  recentFiles = st.recent || [];
+  renderRecent(st.recent || []);
+  $("projDelete").disabled = !currentFile;
+  $("projDelete").title = currentFile ? `Delete ${currentFile} (moves it to the bin)` : "Save the project first — there's no file to delete yet";
+  updateTitle();
+}
+function renderRecent(list) {
+  recentFiles = list;
   const grp = $("recentGroup");
   const clash = (name) => recentFiles.filter((f) => f.name === name).length > 1;
   grp.replaceChildren(...recentFiles.map((f, i) => {
@@ -431,9 +439,6 @@ function onFileState(raw) {
     return o;
   }));
   grp.hidden = !recentFiles.length;
-  $("projDelete").disabled = !currentFile;
-  $("projDelete").title = currentFile ? `Delete ${currentFile} (moves it to the bin)` : "Save the project first — there's no file to delete yet";
-  updateTitle();
 }
 function markDirty() {
   dirty = true;  // autosave
@@ -441,7 +446,7 @@ function markDirty() {
 }
 function graphState() {
   // Cytoscape's element JSON can share nested data with the live graph.
-  return structuredClone(cy.elements().jsons());
+  return { els: structuredClone(cy.elements().jsons()), notes: caseNotes };
 }
 function historyCap() {
   return cy.elements().length > 3000 ? 8 : cy.elements().length > BIG ? 15 : 40;
@@ -454,7 +459,8 @@ function snapshot() {
 }
 function restoreState(state) {
   cy.elements().remove();
-  cy.add(state);
+  cy.add(Array.isArray(state) ? state : state.els);
+  if (!Array.isArray(state)) setCaseNotes(state.notes);
   cy.nodes().removeClass("busy");
   markDirty();
   updateCounts(); showDetails();
@@ -707,6 +713,7 @@ async function showLinkDetails(edge, token) {
 let detailsToken = 0;
 async function showDetails() {
   const token = ++detailsToken;  // later calls win; stale async renders bail out
+  $("pathHint").hidden = cy.nodes(":selected").length !== 2 || !$("pathBox").hidden;
   const sel = cy.nodes(":selected");
   if (sel.empty()) {
     const edges = cy.edges(":selected");
@@ -785,16 +792,20 @@ $("dNotes").addEventListener("change", (e) => {
 function setTab(which) {
   const tab = which === true ? "list" : which === false ? "details" : which;  // back-compat: bool
   for (const [name, btn, view] of [["details", "tabDetails", "detailView"], ["list", "tabList", "listView"],
+                                   ["time", "tabTime", "timeView"], ["notes", "tabNotes", "notesView"],
                                    ["mon", "tabMon", "monView"]]) {
     $(btn).classList.toggle("on", tab === name);
     $(view).hidden = tab !== name;
   }
   if (tab === "list") renderList();
   if (tab === "mon") renderMonitors();
+  if (tab === "time") renderTimeline();
 }
 $("tabDetails").onclick = () => setTab("details");
 $("tabList").onclick = () => setTab("list");
 $("tabMon").onclick = () => setTab("mon");
+$("tabTime").onclick = () => setTab("time");
+$("tabNotes").onclick = () => { setTab("notes"); $("caseNotes").focus(); };
 
 // Parses + validates a saved graph. Returns null (and logs why) if it isn't one, without touching the graph.
 function parseGraphFile(s, what = "file") {
@@ -815,8 +826,10 @@ function parseGraphFile(s, what = "file") {
 function loadGraphText(s) {
   const g = parseGraphFile(s);
   if (!g) return;
-  graphGen++;
+  graphReplaced();
   snapshot();
+  setCaseNotes(g.notes);
+  closeHome();
   cy.elements().remove();
   try {
     cy.add(g.elements);
@@ -824,7 +837,8 @@ function loadGraphText(s) {
     undo({ internal: true });
     return log(`Can't open file: ${e.message} — your graph was left as it was`, "err");
   }
-  cy.nodes().removeClass("busy").forEach((n) => {
+  cy.elements().removeClass("busy path dim hit new");
+  cy.nodes().forEach((n) => {
     setProps(n, n.data("props") || {});
     if (!n.data("group") && !n.data("icon")) n.data("icon", ICONS[n.data("type")] || null);
   });
@@ -1013,20 +1027,88 @@ function onCompare(payload) {
 function clearCompare() { cy.nodes().removeClass("new"); $("listNew").checked = false;
   $("listNew").parentElement.hidden = true; scheduleList(); }
 
-/* ---------- path finder ---------- */
+/* ---------- path finder: how do two entities connect? ---------- */
+let pathRoutes = [], pathIdx = 0, pathAvoided = false;
+const routeKey = (p) => p.edges().map((e) => e.id()).sort().join("|");
+function isDismissedNode(n) { return tagsOf(n.data("props")).includes("false positive"); }
+// up to `max` different routes, shortest first; skips false positives when there's another way round
+function routesBetween(a, b, max = 3) {
+  const fp = cy.nodes().filter((n) => n !== a && n !== b && isDismissedNode(n));
+  const search = (eles) => eles.aStar({ root: a, goal: b, directed: false });
+  let base = cy.elements().not(fp).not(fp.connectedEdges());
+  let best = search(base);
+  let avoided = fp.nonempty() && best.found;
+  if (!best.found && fp.nonempty()) { base = cy.elements(); best = search(base); avoided = false; }
+  if (!best.found) return { routes: [], avoided: false };
+  const seen = new Set([routeKey(best.path)]), others = [];
+  best.path.edges().forEach((e) => {                  // detours: the best route without one of its links
+    const r = search(base.not(e));
+    if (r.found && !seen.has(routeKey(r.path))) { seen.add(routeKey(r.path)); others.push(r.path); }
+  });
+  others.sort((x, y) => x.edges().length - y.edges().length);
+  return { routes: [best.path, ...others].slice(0, max), avoided };
+}
 function showPath() {
   const sel = cy.nodes(":selected");
-  if (sel.length !== 2) return log("Select exactly two nodes to find a path", "warn");
+  if (sel.length !== 2) return log("Select exactly two entities to see how they connect", "warn");
+  const [a, b] = [sel[0], sel[1]];
+  const { routes, avoided } = routesBetween(a, b);
+  setTab("details");
+  $("pathBox").hidden = false; $("pathHint").hidden = true;
+  $("pathTitle").textContent = `${a.data("value")} ↔ ${b.data("value")}`;
   cy.elements().removeClass("path dim");
-  const res = cy.elements().aStar({ root: sel[0], goal: sel[1], directed: false });
-  if (!res.found) return log(`No connection between ${sel[0].data("value")} and ${sel[1].data("value")}`, "warn");
-  res.path.addClass("path");
-  cy.elements().not(res.path).addClass("dim");
-  log(`Path (${res.distance} hop${res.distance === 1 ? "" : "s"}): ` +
-      res.path.nodes().map((n) => n.data("value")).join(" → ") + "   (Esc to clear)", "ok");
+  if (!routes.length) {
+    $("pathSummary").textContent = "These two aren't connected in this graph yet. Run more transforms on either of them " +
+      "(or both) and try again.";
+    $("pathSteps").replaceChildren(); $("pathOther").hidden = true; $("pathCount").textContent = "";
+    return log(`No connection between ${a.data("value")} and ${b.data("value")}`, "warn");
+  }
+  pathRoutes = routes; pathIdx = 0; pathAvoided = avoided;
+  drawRoute();
 }
+function drawRoute() {
+  const path = pathRoutes[pathIdx];
+  cy.elements().removeClass("path dim");
+  path.addClass("path");
+  cy.elements().not(path).addClass("dim");
+  const nodes = path.filter((el) => el.isNode()), edges = path.filter((el) => el.isEdge());
+  $("pathOther").hidden = pathRoutes.length < 2;
+  $("pathCount").textContent = `Route ${pathIdx + 1} of ${pathRoutes.length}` +
+    (pathAvoided ? " · avoids false positives" : "");
+  $("pathSummary").textContent = `${edges.length} step${edges.length === 1 ? "" : "s"}: ` +
+    nodes.map((n) => n.data("value")).join(" → ");
+  $("pathSteps").replaceChildren();
+  log(`Path (${edges.length} hop${edges.length === 1 ? "" : "s"}): ` +
+      nodes.map((n) => n.data("value")).join(" → ") + "   (Esc to clear)", "ok");
+  const payload = { path: { nodes: nodes.map(plainData),
+    edges: edges.map((e) => ({ label: e.data("label"), source: e.source().id(), target: e.target().id() })) } };
+  const shown = pathIdx;
+  bridge.explain(JSON.stringify(payload), (raw) => {
+    if (shown !== pathIdx || $("pathBox").hidden) return;  // the user moved on
+    const r = JSON.parse(raw);
+    if (r.error) return;
+    $("pathSummary").textContent = r.summary;
+    $("pathSteps").replaceChildren(...r.steps.map((t, i) => {
+      const li = document.createElement("li");
+      li.textContent = t;  // text only: values come from outside
+      li.title = "Click to show this link";
+      li.onclick = () => cy.animate({ fit: { eles: edges[i].connectedNodes(), padding: 120 } }, { duration: 250 });
+      return li;
+    }));
+  });
+  cy.animate({ fit: { eles: path, padding: 60 } }, { duration: 300 });
+}
+function hidePath() {
+  if (!$("pathBox").hidden) cy.elements().removeClass("path dim");
+  $("pathBox").hidden = true; pathRoutes = [];
+}
+$("pathFindBtn").onclick = showPath;
+$("pathClose").onclick = () => { hidePath(); showDetails(); };
+$("pathOther").onclick = () => { if (pathRoutes.length) { pathIdx = (pathIdx + 1) % pathRoutes.length; drawRoute(); } };
+
 function clearHighlights() {
   cy.elements().removeClass("path dim hit");
+  $("pathBox").hidden = true; pathRoutes = [];
   $("filter").value = ""; $("findCount").textContent = ""; findMatches = []; findIdx = -1;
 }
 
@@ -1045,7 +1127,7 @@ async function buildCommands() {
                   run: (e) => runOnSelection(t.name, type, e && e.shiftKey) });
     });
   }
-  if (sel.length === 2) cmds.push({ label: "Show path between selected", run: showPath });
+  if (sel.length === 2) cmds.push({ label: "Find how the 2 selected connect (path)", run: showPath });
   if (types.includes("URL")) cmds.push({ label: "📷 Take screenshot of selected URL(s)",
     run: () => sel.filter((n) => n.data("type") === "URL").forEach(takeScreenshot) });
   if (sel.length) cmds.push({ label: "Select neighbours of selection", run: () => sel.closedNeighborhood().select() });
@@ -1059,7 +1141,8 @@ async function buildCommands() {
    ["Layout: grid", "grid"], ["Layout: circle", "circle"]].forEach(([l, v]) =>
     cmds.push({ label: l, run: () => { $("layoutSel").value = v; layout(); } }));
   [["New project", "new"], ["Open project…", "open"], ["Save project", "save"], ["Save project as…", "saveas"],
-   ["Delete project…", "deleteproject"], ["Import list…", "import"],
+   ["Delete project…", "deleteproject"], ["Projects (home screen)", "home"], ["Timeline", "timeline"],
+   ["Case notes", "notes"], ["Import list…", "import"],
    ["Compare with saved investigation…", "compare"], ["Clear comparison", "clearcompare"],
    ["Export HTML report…", "report"], ["Export CSV…", "csv"], ["Export PNG…", "png"],
    ["Clear results cache", "clearcache"], ["Settings / API keys", "settings"]].forEach(([l, a]) =>
@@ -1136,7 +1219,7 @@ cy.on("cxttap", "node", async (evt) => {
   }
   item("Copy value", () => navigator.clipboard.writeText(n.data("value")));
   item("Select neighbours", () => n.closedNeighborhood().select());
-  if (cy.nodes(":selected").length === 2) item("Show path between the 2 selected", showPath);
+  if (cy.nodes(":selected").length === 2) item("Find how these 2 connect", showPath);
   item("Select all of this type", () => cy.nodes(`[type = '${type}']`).select());
   item("Delete", removeSelected);
   positionCtx(evt);
@@ -1260,7 +1343,7 @@ function addFromInput() {
 }
 function newInvestigation() {
   if (cy.nodes().length && !confirm("Start a new project? This clears the graph (Undo can bring it back).")) return;
-  graphGen++; snapshot(); cy.elements().remove(); updateCounts(); showDetails();
+  graphReplaced(); snapshot(); cy.elements().remove(); setCaseNotes(""); updateCounts(); showDetails();
   bridge.newFile();  // the next Ctrl+S asks for a new file name
 }
 function linkSelected() {
@@ -1275,13 +1358,14 @@ function linkSelected() {
 function graphJson() {
   const els = cy.json().elements;
   els.nodes = els.nodes || []; els.edges = els.edges || [];  // an empty graph still saves a well-formed file
+  [...els.nodes, ...els.edges].forEach((el) => { delete el.classes; });  // highlights (path, find, compare) aren't data
   // icons are re-derived from type on load, so don't bloat saves with their data-URLs
   (els.nodes || []).forEach((n) => {
     if (!n.data) return;
     delete n.data.icon;
     (n.data.members || []).forEach((m) => { if (m.node && m.node.data) delete m.node.data.icon; });  // inside groups too
   });
-  return JSON.stringify({ app: "ReconGraph", version: 2, elements: els, zoom: cy.zoom(), pan: cy.pan() });
+  return JSON.stringify({ app: "ReconGraph", version: 2, elements: els, zoom: cy.zoom(), pan: cy.pan(), notes: caseNotes });
 }
 
 $("addBtn").onclick = addFromInput;
@@ -1533,6 +1617,9 @@ const FILE_ACTIONS = {
   saveas: () => { bridge.saveGraphAs(graphJson()); },
   import: () => bridge.importList(),
   new: newInvestigation,
+  home: () => openHome(),
+  timeline: () => setTab("time"),
+  notes: () => { setTab("notes"); $("caseNotes").focus(); },
   deleteproject: () => { if (!currentFile) return log("This project hasn't been saved yet — nothing to delete.", "warn"); bridge.deleteProject(); },
   png: () => bridge.exportPng(cy.png({ full: true, scale: 2, bg: "#0f1218" })),
   report: () => bridge.exportReport(graphJson(), cy.png({ full: true, scale: 1.5, bg: "#0f1218", maxWidth: 2400 })),
@@ -1550,7 +1637,7 @@ $("projSaveAs").onclick = () => FILE_ACTIONS.saveas();
 $("projDelete").onclick = () => FILE_ACTIONS.deleteproject();
 function onProjectDeleted(raw) {
   const { name, trashed, gone } = JSON.parse(raw);
-  graphGen++; snapshot(); cy.elements().remove(); updateCounts(); showDetails();  // Undo brings the graph back (then Save as)
+  graphReplaced(); snapshot(); cy.elements().remove(); setCaseNotes(""); updateCounts(); showDetails();  // Undo brings the graph back (then Save as)
   log(`${gone ? `Closed project ${name} (its file was already gone)` : `Deleted project ${name}`}${trashed ? " (moved to the bin)" : ""}. Undo restores the graph if you want to save it again.`, "ok");
 }
 $("fileSel").onchange = (e) => {
@@ -1558,6 +1645,173 @@ $("fileSel").onchange = (e) => {
   if (a.startsWith("recent:")) { const f = recentFiles[+a.slice(7)]; if (f) bridge.openPath(f.path); return; }
   if (FILE_ACTIONS[a]) FILE_ACTIONS[a]();
 };
+/* ---------- case notes (whole project) ---------- */
+function setCaseNotes(t) {
+  caseNotes = typeof t === "string" ? t : "";
+  $("caseNotes").value = caseNotes;
+  $("tabNotes").classList.toggle("has", !!caseNotes.trim());
+}
+$("caseNotes").addEventListener("input", () => {
+  caseNotes = $("caseNotes").value;
+  $("tabNotes").classList.toggle("has", !!caseNotes.trim());
+  markDirty();
+});
+
+/* ---------- timeline ---------- */
+const hiddenKinds = new Set();
+let timeTimer = null;
+function scheduleTimeline() {
+  if (!$("timeView").hidden) { clearTimeout(timeTimer); timeTimer = setTimeout(renderTimeline, 400); }
+}
+function dayLabel(d) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((day - today) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === -1) return "Yesterday";
+  if (diff === 1) return "Tomorrow";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+function renderTimeline() {
+  if (!bridge) return;
+  bridge.timeline(graphJson(), (raw) => {
+    const { events, kinds } = JSON.parse(raw);
+    const counts = {};
+    events.forEach((e) => { counts[e.kind] = (counts[e.kind] || 0) + 1; });
+    $("timeKinds").replaceChildren(...Object.entries(kinds).filter(([k]) => counts[k]).map(([k, label]) => {
+      const l = document.createElement("label"), c = document.createElement("input");
+      c.type = "checkbox"; c.checked = !hiddenKinds.has(k);
+      c.onchange = () => { if (c.checked) hiddenKinds.delete(k); else hiddenKinds.add(k); renderTimeline(); };
+      l.append(c, `${label} (${counts[k]})`);
+      return l;
+    }));
+    const body = $("timeBody");
+    body.replaceChildren();
+    const note = (text) => body.appendChild(Object.assign(document.createElement("div"), { className: "tl-empty", textContent: text }));
+    if (!events.length) return note("Nothing dated yet. Everything you find is added here with when it was found; " +
+      "transforms such as To WHOIS / RDAP and To TLS certificate add registration and certificate dates.");
+    const shown = events.filter((e) => !hiddenKinds.has(e.kind));
+    if (!shown.length) return note("All event types are switched off above.");
+    const section = (title, list) => {
+      if (!list.length) return;
+      body.appendChild(Object.assign(document.createElement("div"), { className: "tl-sec", textContent: title }));
+      let day = "";
+      list.slice(0, 500).forEach((e) => {
+        const when = new Date(e.when), dl = dayLabel(when);
+        if (dl !== day) { day = dl; body.appendChild(Object.assign(document.createElement("div"), { className: "tl-day", textContent: dl })); }
+        const row = document.createElement("div");
+        row.className = `tl-row k-${e.kind}`;
+        const t = document.createElement("span"); t.className = "t";
+        t.textContent = e.kind === "found" ? when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "";
+        const x = document.createElement("span"); x.textContent = e.text;  // text only: values come from outside
+        if (e.expired) x.appendChild(Object.assign(document.createElement("span"), { className: "tl-badge expired", textContent: "expired" }));
+        else if (e.soon) {
+          const days = Math.max(0, Math.ceil((when - Date.now()) / 86400000));
+          x.appendChild(Object.assign(document.createElement("span"), { className: "tl-badge soon", textContent: `in ${days} day${days === 1 ? "" : "s"}` }));
+        }
+        row.append(t, x);
+        row.title = (e.ids ? `${e.ids.length} entities` : `${e.type}: ${e.value}`) + " — click to show on the graph";
+        row.onclick = () => revealEntities(e.ids || [e.id]);
+        body.appendChild(row);
+      });
+      if (list.length > 500) note(`…and ${list.length - 500} more`);
+    };
+    section("Coming up", shown.filter((e) => e.upcoming));
+    section("Past (newest first)", shown.filter((e) => !e.upcoming).reverse());
+  });
+}
+cy.on("add remove data", scheduleTimeline);
+// select entities by id, unfolding any "+N" group they're in
+function revealEntities(ids) {
+  const want = new Set(ids);
+  cy.nodes("[?group]").forEach((g) => {
+    if ((g.data("members") || []).some((m) => want.has(m.node.data.id))) expandGroup(g, { quiet: true });
+  });
+  const nodes = cy.nodes().filter((n) => want.has(n.id()));
+  if (nodes.empty()) return log("That entity is no longer in the graph", "warn");
+  cy.nodes().unselect(); nodes.select();
+  if (nodes.length === 1) cy.animate({ center: { eles: nodes } }, { duration: 250 });
+  else cy.animate({ fit: { eles: nodes, padding: 80 } }, { duration: 300 });
+}
+
+/* ---------- projects home screen ---------- */
+let offerRestore = null;  // autosaved session found at startup: offered on the home screen
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const entitiesWord = (n) => `${n} ${n === 1 ? "entity" : "entities"}`;
+function relTime(iso) {
+  const d = new Date(iso), mins = Math.round((Date.now() - d) / 60000);
+  if (Number.isNaN(mins)) return "";
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  const days = Math.round(mins / 1440);
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  return d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+function mk(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;  // text only: names and values come from files
+  return e;
+}
+function openHome() {
+  $("home").hidden = false;
+  $("homeMsg").textContent = "";
+  $("homeClose").hidden = cy.nodes().empty() && !currentFile;
+  renderHome();
+}
+function closeHome() {
+  if ($("home").hidden) return;
+  $("home").hidden = true;
+  offerRestore = null;  // the choice has been made
+}
+function renderHome() {
+  bridge.projectSummaries((raw) => {
+    const list = JSON.parse(raw), cards = [];
+    if (offerRestore) {
+      const c = mk("div", "pcard session");
+      c.append(mk("div", "pc-name", "Continue your last session"),
+               mk("div", "pc-where", `Unsaved work, autosaved ${offerRestore.when}`));
+      const st = mk("div", "pc-stats"); st.append(mk("span", "", entitiesWord(offerRestore.count))); c.append(st);
+      c.onclick = () => { bridge.restoreAutosave(); closeHome(); };
+      cards.push(c);
+    }
+    list.forEach((p) => {
+      const c = mk("div", "pcard");
+      c.tabIndex = 0; c.setAttribute("role", "button"); c.title = p.path;
+      c.append(mk("div", "pc-name", p.name), mk("div", "pc-where", `${p.folder} · ${relTime(p.modified)}`));
+      if (p.error) c.append(mk("div", "pc-err", p.error));
+      else {
+        const st = mk("div", "pc-stats");
+        st.append(mk("span", "", entitiesWord(p.entities)), mk("span", "", plural(p.links, "link")));
+        if (p.flagged) st.append(mk("span", "bad", `⚑ ${p.flagged} flagged`));
+        c.append(st);
+        if (p.targets.length) c.append(mk("div", "pc-targets", "Targets: " + p.targets.join(", ") + (p.more_targets ? ` +${p.more_targets} more` : "")));
+        if (p.notes) c.append(mk("div", "pc-notes", `“${p.notes}”`));
+      }
+      const x = mk("button", "pc-x", "✕");
+      x.title = "Remove from this list (the file isn't deleted)";
+      x.setAttribute("aria-label", `Remove ${p.name} from the list`);
+      x.onclick = (ev) => {
+        ev.stopPropagation();
+        bridge.forgetRecent(p.path, (r) => { renderRecent(JSON.parse(r)); renderHome(); });
+      };
+      c.append(x);
+      const open = () => { $("homeMsg").textContent = ""; bridge.openPath(p.path); };
+      c.onclick = open;
+      c.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } };
+      cards.push(c);
+    });
+    if (!cards.length) cards.push(mk("div", "home-empty", "No projects yet. Start a new one, or open a saved file."));
+    $("homeCards").replaceChildren(...cards);
+  });
+}
+$("projHome").onclick = openHome;
+$("homeClose").onclick = closeHome;
+$("homeOpen").onclick = () => FILE_ACTIONS.open();
+$("homeNew").onclick = () => { closeHome(); newInvestigation(); };
+
 /* ---------- find (Ctrl+F): highlight matches, Enter / Shift+Enter jumps between them ---------- */
 let findMatches = [], findIdx = -1;
 function shortTime(iso) {
@@ -1607,6 +1861,11 @@ $("filter").addEventListener("keydown", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if ($("externalDialog").open || $("dashboardDialog").open) return;
+  if (!$("home").hidden) {  // the graph is behind it: its keys don't apply
+    if (e.key === "Escape") closeHome();
+    else if (e.key === "o" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); FILE_ACTIONS.open(); }
+    return;
+  }
   if (!$("modal").hidden) { if (e.key === "Escape") $("modal").hidden = true; return; }
   if (!$("palette").hidden) return;
   if (e.key === "k" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPalette(); return; }
@@ -1635,7 +1894,7 @@ function typingInField() {
          document.activeElement.isContentEditable || dialogOpen();
 }
 function dialogOpen() {  // anything modal on top of the graph: copy/paste/keys belong to it, not the graph
-  return !$("modal").hidden || !$("palette").hidden || !!document.querySelector("dialog[open]");
+  return !$("modal").hidden || !$("palette").hidden || !$("home").hidden || !!document.querySelector("dialog[open]");
 }
 document.addEventListener("copy", (e) => {
   if (typingInField()) return;  // normal copy inside text boxes
@@ -1763,10 +2022,10 @@ if (typeof QWebChannel === "undefined") {
       const p = JSON.parse(s);
       p.loaded.forEach(([f, st]) => log(st === "ok" ? `Plugin loaded: ${f}` : `Plugin ${f} failed: ${st}`, st === "ok" ? "ok" : "err"));
     });
-    bridge.autosaveInfo((s) => {
+    bridge.autosaveInfo((s) => {  // returning user: start on the projects screen (with "continue" if there's a session)
       const info = JSON.parse(s);
-      if (info.exists && confirm(`Restore your last session? (${info.count} entities, autosaved ${info.when})`))
-        bridge.restoreAutosave();
+      offerRestore = info.exists ? info : null;
+      bridge.projectSummaries((raw) => { if (offerRestore || JSON.parse(raw).length) openHome(); });
     });
     setInterval(() => { if (dirty) { dirty = false; bridge.autosave(graphJson()); } }, 20000);
     window.addEventListener("beforeunload", () => { if (dirty) bridge.autosave(graphJson()); });

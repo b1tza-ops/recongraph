@@ -428,3 +428,38 @@ def explain_link(label: str, src: dict, tgt: dict) -> dict:
     else:
         plain, tech = f"{a} → {b}: {lbl or 'linked'}.", ""
     return {"plain": plain, "tech": tech}
+
+
+SHARED = {"IP": "the same server (IP address)", "ASN": "the same network provider", "Netblock": "the same IP range",
+          "Certificate": "the same HTTPS certificate", "Organization": "the same organisation",
+          "Registrar": "the same registrar", "Email": "the same email address", "Technology": "the same technology",
+          "Location": "the same location", "Domain": "the same domain"}
+
+
+def explain_path(nodes: list[dict], edges: list[dict]) -> dict:
+    """How two entities connect, step by step.
+
+    nodes: the path's entities in order (first = start, last = end).
+    edges: one per step, each {label, source, target} with source/target ids (links can point either way).
+    Returns {"summary", "steps": [plain sentence per step]}.
+    """
+    by_id = {n.get("id"): n for n in nodes}
+    steps = [explain_link(e.get("label", ""), by_id.get(e.get("source"), {}), by_id.get(e.get("target"), {}))["plain"]
+             for e in edges]
+    a, b = nodes[0].get("value", "?"), nodes[-1].get("value", "?")
+    hops = len(edges)
+    if hops == 0:
+        return {"summary": f"{a} is the same entity.", "steps": []}
+    if hops == 1:
+        return {"summary": f"{a} and {b} are directly linked.", "steps": steps}
+    if hops == 2:
+        mid = nodes[1]
+        # both ends point at the middle one -> it's what they share
+        if edges[0].get("target") == mid.get("id") and edges[1].get("target") == mid.get("id"):
+            what = SHARED.get(mid.get("type"), f"the same {mid.get('type', 'entity')}")
+            return {"summary": f"{a} and {b} share {what}: {mid.get('value')}. That's what ties them together.",
+                    "steps": steps}
+        if edges[0].get("source") == mid.get("id") and edges[1].get("source") == mid.get("id"):
+            return {"summary": f"{a} and {b} were both found from {mid.get('value')}.", "steps": steps}
+    via = ", ".join(str(n.get("value")) for n in nodes[1:-1][:4]) + (" …" if hops > 5 else "")
+    return {"summary": f"{a} connects to {b} in {hops} steps, via {via}.", "steps": steps}

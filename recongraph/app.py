@@ -229,6 +229,9 @@ class Bridge(QObject):
         from .explain import explain_entity, explain_link
         try:
             req = json.loads(payload)
+            if req.get("path"):
+                from .explain import explain_path
+                return json.dumps(explain_path(req["path"]["nodes"], req["path"]["edges"]))
             if req.get("link"):
                 return json.dumps(explain_link(req["link"].get("label", ""), req["source"], req["target"]))
             return json.dumps(explain_entity(req["node"], req.get("nodes"), req.get("edges")))
@@ -451,6 +454,25 @@ class Bridge(QObject):
     def newFile(self):
         self.current_path = None
         self._file_state(saved=True)
+
+    @Slot(str, result=str)
+    def timeline(self, graph_json: str) -> str:
+        from .timeline import KINDS, events
+        try:
+            return json.dumps({"events": events(json.loads(graph_json)), "kinds": KINDS})
+        except (ValueError, TypeError, AttributeError) as ex:
+            return json.dumps({"events": [], "kinds": KINDS, "error": str(ex)})
+
+    @Slot(result=str)
+    def projectSummaries(self) -> str:
+        from .projects import summary
+        return json.dumps([summary(p) for p in recent_files()])
+
+    @Slot(str, result=str)
+    def forgetRecent(self, path: str) -> str:
+        """Remove a project from the recent list (the file itself is untouched). Returns the new list."""
+        forget_recent(Path(path))
+        return json.dumps([{"path": str(p), "name": p.name} for p in recent_files()])
 
     @Slot()
     def deleteProject(self):

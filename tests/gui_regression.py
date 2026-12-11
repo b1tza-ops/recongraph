@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 
 TMP = tempfile.mkdtemp(prefix="rg-gui-")
 for var in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
@@ -972,6 +973,161 @@ def s_stale_result_check():
 @step(800)
 def s_restore_after_delete():
     js("for (let i = 0; i < 3 && !cy.nodes().length; i++) undo(); null")  # graph back for the closing checks
+
+
+# ---------------------------------------------------------------- projects home, notes, timeline, path finder
+SOON = (datetime.now(timezone.utc) + timedelta(days=10)).strftime("%Y-%m-%dT00:00:00Z")
+PROJ_GRAPH = {"app": "ReconGraph", "elements": {"nodes": [
+    {"data": {"id": "Domain:a.test", "type": "Domain", "value": "a.test",
+              "props": {"registration": "2015-03-01T00:00:00Z", "expiration": SOON}}},
+    {"data": {"id": "IP:10.0.0.1", "type": "IP", "value": "10.0.0.1", "props": {}}},
+    {"data": {"id": "Domain:b.test", "type": "Domain", "value": "b.test", "props": {}}},
+    {"data": {"id": "Domain:fp.test", "type": "Domain", "value": "fp.test", "props": {"tags": ["false positive"]}}},
+    {"data": {"id": "Domain:x.test", "type": "Domain", "value": "x.test", "props": {}}},
+    {"data": {"id": "Domain:y.test", "type": "Domain", "value": "y.test", "props": {}}},
+], "edges": [
+    {"data": {"id": "e1", "source": "Domain:a.test", "target": "IP:10.0.0.1", "label": "A"}},
+    {"data": {"id": "e2", "source": "Domain:b.test", "target": "IP:10.0.0.1", "label": "A"}},
+    {"data": {"id": "e3", "source": "Domain:a.test", "target": "Domain:fp.test", "label": "CNAME"}},
+    {"data": {"id": "e4", "source": "Domain:fp.test", "target": "Domain:x.test", "label": "CNAME"}},
+    {"data": {"id": "e5", "source": "Domain:a.test", "target": "Domain:y.test", "label": "subdomain"}},
+    {"data": {"id": "e6", "source": "Domain:y.test", "target": "Domain:x.test", "label": "CNAME"}},
+]}, "notes": "Agreed scope: a.test only"}
+
+
+@step(800)
+def s_proj_setup():
+    f = os.path.join(TMP, "<img src=x onerror=alert(1)>.rgraph.json")
+    with open(f, "w") as fh:
+        fh.write(json.dumps(PROJ_GRAPH))
+    w.bridge.openPath(f)
+
+
+@step(1200)
+def s_notes_loaded():
+    js_check("case notes load with the project", "$('caseNotes').value === 'Agreed scope: a.test only' && $('tabNotes').classList.contains('has')")
+    js("setTab('notes'); $('caseNotes').value += '\\nNext: check b.test'; $('caseNotes').dispatchEvent(new Event('input')); null")
+    QTimer.singleShot(300, lambda: check("editing case notes marks the project unsaved", w.windowTitle().startswith("•"), w.windowTitle()))
+    QTimer.singleShot(400, lambda: js("FILE_ACTIONS.save(); null"))
+
+
+@step(1000)
+def s_notes_saved():
+    f = os.path.join(TMP, "<img src=x onerror=alert(1)>.rgraph.json")
+    with open(f) as fh:
+        saved = json.load(fh)
+    check("case notes are saved in the project file", saved.get("notes") == "Agreed scope: a.test only\nNext: check b.test", saved.get("notes"))
+    html = appmod.report.build(saved)
+    check("the report starts with the case notes", "<h2>Case notes</h2>" in html and "Next: check b.test" in html)
+    js("window.confirm = () => true; newInvestigation(); null")
+
+
+@step(600)
+def s_notes_new_and_undo():
+    js_check("a new project starts with empty notes", "$('caseNotes').value === '' && !$('tabNotes').classList.contains('has')")
+    js("undo(); null")
+
+
+@step(600)
+def s_timeline():
+    js_check("undo brings the notes back with the graph", "$('caseNotes').value.startsWith('Agreed scope')")
+    js("setTab('time'); null")
+
+
+@step(1200)
+def s_timeline_check():
+    js_check("timeline shows registration and expiry dates",
+             "$('timeBody').textContent.includes('a.test was registered') && $('timeBody').textContent.includes(\"a.test's registration expires\")")
+    js_check("an expiry within 30 days is called out", "$('timeBody').querySelector('.tl-badge.soon') !== null")
+    js_check("upcoming events come first", "$('timeBody').querySelector('.tl-sec').textContent === 'Coming up'")
+    js("[...$('timeBody').querySelectorAll('.tl-row')].find(r => r.textContent.includes('registered')).click(); null")
+
+
+@step(600)
+def s_timeline_click():
+    js_check("clicking a timeline event selects the entity", "cy.$(':selected').map(n => n.id()).join() === 'Domain:a.test'")
+    js("[...$('timeKinds').querySelectorAll('input')].forEach(c => { c.checked = false; c.dispatchEvent(new Event('change')); }); null")
+
+
+@step(1000)
+def s_timeline_filter():
+    js_check("switching off every event type empties the list", "$('timeBody').textContent.includes('switched off')")
+    js("hiddenKinds.clear(); cy.nodes().unselect(); cy.getElementById('Domain:a.test').select(); cy.getElementById('Domain:b.test').select(); setTab('details'); null")
+
+
+@step(800)
+def s_path_hint():
+    js_check("selecting two entities offers to find how they connect", "!$('pathHint').hidden")
+    js("$('pathFindBtn').click(); null")
+
+
+@step(1200)
+def s_path_shared():
+    js_check("path box shows the route", "!$('pathBox').hidden && cy.$('node.path').length === 3 && cy.$('edge.path').length === 2")
+    js_check("path is explained in plain English (shared server)",
+             "$('pathSummary').textContent.includes('share the same server (IP address): 10.0.0.1') && $('pathSteps').children.length === 2")
+    js_check("highlights are never saved into the project", "!graphJson().includes('\"classes\"')")
+    js("cy.nodes().unselect(); cy.getElementById('Domain:a.test').select(); cy.getElementById('Domain:x.test').select(); showPath(); null")
+
+
+@step(1200)
+def s_path_avoids_fp():
+    js_check("route avoids entities marked false positive",
+             "cy.getElementById('Domain:y.test').hasClass('path') && !cy.getElementById('Domain:fp.test').hasClass('path') && "
+             "$('pathCount').textContent.includes('avoids false positives')")
+    js("document.body.focus(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'})); null")
+
+
+@step(600)
+def s_path_clear():
+    js_check("Esc clears the path", "$('pathBox').hidden && cy.$('.path').length === 0 && cy.$('.dim').length === 0")
+    js("cy.nodes().unselect(); cy.getElementById('Domain:a.test').select(); cy.getElementById('Domain:y.test').select(); "
+       "cy.getElementById('Domain:y.test').remove(); cy.getElementById('Domain:a.test').select(); "
+       "cy.add({data: {id: 'Domain:lonely.test', type: 'Domain', value: 'lonely.test', props: {}}}).select(); showPath(); null")
+
+
+@step(800)
+def s_path_none():
+    js_check("unconnected entities get a clear message", "!$('pathBox').hidden && $('pathSummary').textContent.includes(\"aren't connected\")")
+    js("hidePath(); $('projHome').click(); null")
+
+
+@step(1200)
+def s_home():
+    js_check("home screen opens with project cards", "!$('home').hidden && $('homeCards').querySelectorAll('.pcard').length >= 1")
+    js_check("project cards show names as text, never HTML",
+             "!$('homeCards').querySelector('img') && $('homeCards').textContent.includes('<img src=x onerror=alert(1)>.rgraph.json')")
+    js_check("card shows counts, targets and notes",
+             "(() => { const c = [...$('homeCards').querySelectorAll('.pcard')].find(x => x.textContent.includes('onerror')); "
+             "return c && c.textContent.includes('6 entities') && c.textContent.includes('Targets: a.test') && c.textContent.includes('Agreed scope'); })()")
+    js("window._n = cy.nodes().length; document.body.focus(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l'})); "
+       "cy.nodes().select(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete'})); null")
+
+
+@step(800)
+def s_home_keys():
+    js_check("graph keys don't act behind the home screen", "cy.nodes().length === window._n")
+    js("cy.nodes().unselect(); [...$('homeCards').querySelectorAll('.pcard')].find(x => x.textContent.includes('case.rgraph.json')).querySelector('.pc-x').click(); null")
+
+
+@step(1000)
+def s_home_forget():
+    js_check("✕ removes a project from the list (not the file)",
+             "![...$('homeCards').querySelectorAll('.pcard')].some(x => x.textContent.includes('case.rgraph.json'))")
+    check("…and the file is still there", os.path.exists(os.path.join(TMP, "case.rgraph.json")))
+    js("offerRestore = {count: 3, when: '11 Dec 09:00'}; renderHome(); null")
+
+
+@step(800)
+def s_home_session():
+    js_check("home offers to continue an autosaved session", "$('homeCards').querySelector('.pcard.session').textContent.includes('3 entities')")
+    js("[...$('homeCards').querySelectorAll('.pcard')].find(x => x.textContent.includes('onerror')).click(); null")
+
+
+@step(1200)
+def s_home_open():
+    js_check("clicking a project card opens it and closes the home screen",
+             "$('home').hidden && cy.getElementById('Domain:a.test').nonempty() && offerRestore === null")
 
 
 @step(200)
