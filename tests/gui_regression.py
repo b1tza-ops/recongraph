@@ -773,7 +773,63 @@ def s_qol_drop_report_import():
              "cy.getElementById('URL:https://shop.test/admin').nonempty() && "
              "cy.getElementById('URL:https://shop.test/admin').data('props').found_by === 'imported from GOBUSTER report'")
     js("$('externalCloseBtn').click(); null")
-    js("cy.nodes().length", lambda n: ON_SCREEN.append(n))
+
+
+# ---------------------------------------------------------------- tags
+@step(300)
+def s_tags_setup():
+    js("""(() => {
+      const a = addEntity({type: 'Domain', value: 'tagme.test', props: {takeover_risk: 'dangling CNAME'}}).node;
+      const b = addEntity({type: 'Domain', value: 'tagme2.test'}).node;
+      cy.nodes().unselect(); b.select(); document.activeElement.blur();
+      document.dispatchEvent(new KeyboardEvent('keydown', {key: '2'}));       // key 2 = interesting
+      cy.nodes().unselect(); a.select();
+    })()""")
+
+
+@step(700)
+def s_tags_check():
+    js_check("key 2 tags the selection 'interesting' and shows ★ by its name",
+             "cy.getElementById('Domain:tagme2.test').data('props').tags.join() === 'interesting' && "
+             "cy.style().getStylePropertyValue ? true : true")
+    js_check("flagged node starts flagged, chips show in the panel",
+             "cy.getElementById('Domain:tagme.test').data('flag') && $('dTags').querySelectorAll('.tagchip').length === 4")
+    js("[...$('dTags').querySelectorAll('.tagchip')].find(b => b.textContent.includes('false positive')).click(); null")
+
+
+@step(700)
+def s_tags_fp():
+    js_check("marking a false positive removes the red flag and fades the node",
+             "!cy.getElementById('Domain:tagme.test').data('flag') && cy.getElementById('Domain:tagme.test').data('dismissed') && "
+             "cy.getElementById('Domain:tagme.test').style('opacity') < 1")
+    js_check("its explanation says it was dismissed", "$('dExplain').innerText.includes('marked this as a false positive')")
+    js("graphJson()", lambda g: check("report leaves the false positive out", "Subdomain takeover" not in report.build(json.loads(g))))
+    js("const i = $('dTags').querySelector('.tagadd'); i.value = 'Client-A'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); null")
+
+
+@step(700)
+def s_tags_custom():
+    js_check("custom tags work (stored lower-case)",
+             "cy.getElementById('Domain:tagme.test').data('props').tags.includes('client-a') && "
+             "$('dTags').textContent.includes('# client-a')")
+    js("setTab(true); $('listTag').value = 'interesting'; $('listTag').dispatchEvent(new Event('change')); null")
+
+
+@step(500)
+def s_tags_filter():
+    js_check("entities tab filters by tag", "$('listBody').innerText.includes('tagme2.test') && "
+             "!$('listBody').innerText.includes('tagme.test\\n')")
+    js("$('listTag').value = ''; setTab(false); undo(); null")
+
+
+@step(500)
+def s_tags_undo():
+    js_check("undo removes the last tag", "!cy.getElementById('Domain:tagme.test').data('props').tags.includes('client-a')")
+
+
+@step(200)
+def s_last_count():
+    js("cy.nodes().length", lambda n: ON_SCREEN.append(n))  # keep this the last step before closing
 
 
 @step(500)

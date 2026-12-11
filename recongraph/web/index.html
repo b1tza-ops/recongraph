@@ -62,6 +62,7 @@
     <div id="listView" hidden>
       <div class="lrow"><select id="listType"><option value="">All types</option></select>
         <input id="listFilter" placeholder="Filter…" spellcheck="false"></div>
+      <div class="lrow"><select id="listTag" title="Filter by tag"><option value="">Any tag</option></select></div>
       <label class="muted chk"><input type="checkbox" id="listFlagged"> Flagged only</label>
       <label class="muted chk" hidden><input type="checkbox" id="listNew"> New since compare</label>
       <div id="listBody"></div>
@@ -73,6 +74,7 @@
       <div class="ptype" id="dType"></div>
       <div class="pvalue" id="dValue"></div>
       <div class="pfound" id="dFound"></div>
+      <div class="ptags" id="dTags"></div>
       <div id="dShot" class="dshot" hidden></div>
       <div id="dExplain" class="explain" hidden>
         <div class="ex-what"></div>

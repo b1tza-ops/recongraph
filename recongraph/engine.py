@@ -14,8 +14,23 @@ from . import transforms  # noqa: F401  (registers transforms)
 from .model import Entity, run_transform, transforms_for
 
 
+FALSE_POSITIVE = "false positive"
+
+
+def tags_of(p: dict) -> list[str]:
+    t = p.get("tags") if isinstance(p, dict) else None
+    return [x for x in t if isinstance(x, str)] if isinstance(t, list) else []
+
+
+def dismissed(p: dict) -> bool:
+    """Tagged 'false positive' by the user: not a finding anywhere (flag, report, dashboard, monitor)."""
+    return FALSE_POSITIVE in tags_of(p)
+
+
 def is_flagged(p: dict) -> bool:
     """Same rule as the GUI's red border."""
+    if dismissed(p):
+        return False
     return bool(p.get("vulns") or p.get("tls_error") or (p.get("vt_malicious") or 0) > 0
                 or p.get("takeover_risk") or p.get("email_grade") == "poor" or p.get("axfr_vulnerable")
                 or p.get("exposed_files") or p.get("exposure") or p.get("phishing_risk")

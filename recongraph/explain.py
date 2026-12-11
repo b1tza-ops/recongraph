@@ -360,8 +360,10 @@ def explain_entity(node: dict, nodes: list[dict] | None = None, edges: list[dict
     elif t == "CodeFile" and p.get("leak"):
         facts.append(f"It appears to contain {p['leak'].split(' in ')[0]}. If real, rotate (change) those credentials.")
 
-    from .engine import flag_reasons, is_flagged
+    from .engine import dismissed, flag_reasons, is_flagged
     flags = flag_reasons(p) if is_flagged(p) else []
+    if dismissed(p):
+        facts.insert(0, "You marked this as a false positive, so it's left out of flags, the report and the dashboard.")
     return {"type_title": t, "what": base["what"], "why": base["why"], "tech": base["tech"],
             "facts": [f for f in facts if f], "flags": flags}
 

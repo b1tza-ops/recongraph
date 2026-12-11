@@ -33,7 +33,7 @@ const cy = cytoscape({
     { selector: "node", style: {
         "background-color": (n) => (STYLE[n.data("type")] || {}).color || "#94a3b8",
         "shape": (n) => (STYLE[n.data("type")] || {}).shape || "ellipse",
-        "label": "data(label)", "color": "#d7deea", "font-size": 10,
+        "label": (n) => (n.data("label") || "") + (n.data("tagmark") || ""), "color": "#d7deea", "font-size": 10,
         "text-valign": "bottom", "text-margin-y": 5, "text-wrap": "ellipsis", "text-max-width": 160,
         "width": 30, "height": 30, "border-width": 2, "border-color": "#0f1218",
         "min-zoomed-font-size": 7 } },
@@ -51,6 +51,7 @@ const cy = cytoscape({
         "background-width": "100%", "background-height": "100%",   // undo the icon's 60% sizing
         "shape": "round-rectangle", "width": 90, "height": 60 } },
     { selector: "node[?flag]", style: { "border-color": "#ef4444", "border-width": 4 } },
+    { selector: "node[?dismissed]", style: { "opacity": 0.4 } },  // false positives fade back
     { selector: "node[?hasNotes]", style: { "underlay-color": "#facc15", "underlay-opacity": 0.25, "underlay-padding": 6 } },
     { selector: "node:selected", style: { "border-color": "#fff", "border-width": 3 } },
     { selector: "node.busy", style: { "border-color": "#facc15", "border-style": "dashed", "border-width": 3 } },
@@ -91,7 +92,65 @@ const entityId = (type, value) => `${type}:${value.trim().toLowerCase()}`;
 
 
 // red border for nodes carrying something worth a look
+/* ---------- tags ---------- */
+const TAGS = [  // built-in tags: id, symbol shown after the node's name, key to toggle it
+  { id: "reviewed", glyph: "✓", key: "1", color: "#22c55e", hint: "you've looked at this" },
+  { id: "interesting", glyph: "★", key: "2", color: "#f59e0b", hint: "worth a closer look" },
+  { id: "false positive", glyph: "✗", key: "3", color: "#94a3b8", hint: "not a real issue: hidden from flags, report and dashboard" },
+  { id: "in scope", glyph: "◎", key: "4", color: "#3b82f6", hint: "part of what you're allowed to test" },
+];
+const TAG_BY_ID = Object.fromEntries(TAGS.map((t) => [t.id, t]));
+function tagsOf(p) { return Array.isArray(p && p.tags) ? p.tags.filter((t) => typeof t === "string") : []; }
+function tagGlyphs(tags) { return tags.map((t) => (TAG_BY_ID[t] ? TAG_BY_ID[t].glyph : "#")).join(""); }
+function toggleTag(tag, nodes) {
+  tag = String(tag || "").trim().toLowerCase().slice(0, 40);
+  nodes = (nodes || cy.nodes(":selected")).filter((n) => !n.data("group"));
+  if (!tag || !nodes.length) return;
+  const allHave = nodes.every((n) => tagsOf(n.data("props")).includes(tag));
+  snapshot();
+  nodes.forEach((n) => {
+    const p = { ...(n.data("props") || {}) };
+    const t = tagsOf(p).filter((x) => x !== tag);
+    if (!allHave) t.push(tag);
+    if (t.length) p.tags = t; else delete p.tags;
+    setProps(n, p);
+  });
+  log(`${allHave ? "Removed" : "Tagged"} ${nodes.length} entit${nodes.length > 1 ? "ies" : "y"} ${allHave ? "from" : "as"} "${tag}"`, "ok");
+  tipCache.clear();
+  scheduleList();
+  showDetails();
+}
+function allTagsInUse() {
+  const set = new Set(TAGS.map((t) => t.id));
+  allEntityData().forEach((e) => tagsOf(e.data.props).forEach((t) => set.add(t)));
+  return [...set];
+}
+
+function renderTagChips(nodes) {
+  const box = $("dTags");
+  box.replaceChildren();
+  if (!nodes.length) return;
+  const has = (tag) => nodes.every((n) => tagsOf(n.data("props")).includes(tag));
+  const custom = [...new Set(nodes.flatMap((n) => tagsOf(n.data("props"))))].filter((t) => !TAG_BY_ID[t]);
+  [...TAGS, ...custom.map((id) => ({ id, glyph: "#", key: "", hint: "your tag" }))].forEach((t) => {
+    const b = document.createElement("button");
+    b.className = "tagchip" + (has(t.id) ? " on" : "");
+    b.textContent = `${t.glyph} ${t.id}`;  // text only
+    b.title = `${t.hint}${t.key ? ` · key ${t.key}` : ""}`;
+    b.setAttribute("aria-pressed", has(t.id) ? "true" : "false");
+    if (TAG_BY_ID[t.id] && has(t.id)) b.style.borderColor = TAG_BY_ID[t.id].color;
+    b.onclick = () => toggleTag(t.id, nodes);
+    box.appendChild(b);
+  });
+  const add = document.createElement("input");
+  add.className = "tagadd"; add.placeholder = "+ tag"; add.maxLength = 40; add.spellcheck = false;
+  add.title = "Type your own tag and press Enter";
+  add.onkeydown = (e) => { if (e.key === "Enter" && add.value.trim()) { toggleTag(add.value, nodes); } };
+  box.appendChild(add);
+}
+
 function isFlagged(p) {
+  if (tagsOf(p).includes("false positive")) return false;  // dismissed by the user
   return !!((p.vulns && p.vulns.length) || p.tls_error || p.vt_malicious > 0 ||
             p.takeover_risk || p.email_grade === "poor" || p.axfr_vulnerable ||
             (p.exposed_files && p.exposed_files.length) || p.exposure || p.phishing_risk ||
@@ -101,6 +160,9 @@ function setProps(node, props) {
   node.data("props", props);
   node.data("flag", isFlagged(props));
   node.data("hasNotes", !!(props.notes && props.notes.trim()));
+  const tags = tagsOf(props);
+  node.data("tagmark", tags.length ? "  " + tagGlyphs(tags) : "");
+  node.data("dismissed", tags.includes("false positive"));
   if (props.screenshot) node.data("shot", props.screenshot);  // show saved screenshots on reload
 }
 
@@ -652,6 +714,7 @@ async function showDetails() {
   $("dValue").textContent = n.data("value");
   const fp = n.data("props") || {};
   $("dFound").textContent = fp.found_by ? `Source: ${fp.found_by}` + (fp.found_at ? ` · ${shortTime(fp.found_at)}` : "") : "";
+  renderTagChips(sel.filter((x) => !x.data("group")));
   const { notes, screenshot, ...rest } = n.data("props") || {};
   $("dProps").textContent = JSON.stringify(rest, null, 2);
   // built with DOM properties, never HTML: node values come from outside (URLs, imports, shared files)
@@ -849,10 +912,16 @@ function renderList() {
   const types = [...new Set(all.map((e) => e.data.type))].sort();
   sel.replaceChildren(new Option("All types", ""), ...types.map((t) => new Option(t, t)));  // text only
   sel.value = types.includes(cur) ? cur : "";
+  const tagSel = $("listTag"), curTag = tagSel.value;
+  tagSel.replaceChildren(new Option("Any tag", ""), new Option("Untagged", "__none"),
+                         ...allTagsInUse().map((t) => new Option(`${TAG_BY_ID[t] ? TAG_BY_ID[t].glyph : "#"} ${t}`, t)));
+  tagSel.value = [...tagSel.options].some((o) => o.value === curTag) ? curTag : "";
+  const wantTag = tagSel.value;
   const q = $("listFilter").value.trim().toLowerCase(), onlyFlag = $("listFlagged").checked,
         onlyNew = $("listNew").checked;
   const propsText = (d) => { const { screenshot, ...rest } = d.props || {}; return JSON.stringify(rest).toLowerCase(); };
   const rows = all.filter((e) => (!sel.value || e.data.type === sel.value) &&
+    (!wantTag || (wantTag === "__none" ? !tagsOf(e.data.props).length : tagsOf(e.data.props).includes(wantTag))) &&
     (!onlyFlag || e.data.flag) && (!onlyNew || (e.node ? e.node.hasClass("new") : e.group.hasClass("new"))) &&
     (!q || (e.data.value || "").toLowerCase().includes(q) || propsText(e.data).includes(q)))
     .sort((a, b) => (!!b.data.flag - !!a.data.flag) || a.data.type.localeCompare(b.data.type) ||
@@ -881,7 +950,7 @@ function renderList() {
   if (rows.length > 500) body.insertAdjacentHTML("beforeend", `<div class="more">…and ${rows.length - 500} more — narrow the filter</div>`);
   if (!rows.length) body.innerHTML = '<div class="more">No matching entities.</div>';
 }
-["listType", "listFlagged", "listNew"].forEach((id) => $(id).addEventListener("change", renderList));
+["listType", "listTag", "listFlagged", "listNew"].forEach((id) => $(id).addEventListener("change", renderList));
 $("listFilter").addEventListener("input", renderList);
 cy.on("add remove data", scheduleList);
 
@@ -958,6 +1027,9 @@ async function buildCommands() {
   [...new Set(cy.nodes().map((n) => n.data("type")))].forEach((t) =>
     cmds.push({ label: `Select all ${t}`, run: () => { cy.nodes().unselect(); cy.nodes(`[type = '${t}']`).select(); } }));
   cmds.push({ label: "Select flagged", run: () => { cy.nodes().unselect(); cy.nodes("[?flag]").select(); } });
+  if (sel.length) TAGS.forEach((t) => cmds.push({ label: `Tag selected: ${t.glyph} ${t.id}`, hint: t.hint, run: () => toggleTag(t.id) }));
+  allTagsInUse().forEach((tag) => cmds.push({ label: `Select tagged: ${tag}`, run: () => {
+    cy.nodes().unselect(); cy.nodes().filter((n) => tagsOf(n.data("props")).includes(tag)).select(); } }));
   [["Layout: organic", "cose"], ["Layout: rings (from targets)", "rings"], ["Layout: by degree", "concentric"], ["Layout: tree", "breadthfirst"],
    ["Layout: grid", "grid"], ["Layout: circle", "circle"]].forEach(([l, v]) =>
     cmds.push({ label: l, run: () => { $("layoutSel").value = v; layout(); } }));
@@ -1031,6 +1103,9 @@ cy.on("cxttap", "node", async (evt) => {
     childTypes[c.data("type")] = (childTypes[c.data("type")] || 0) + 1; });
   Object.entries(childTypes).filter(([, c]) => c >= 2).forEach(([t, c]) =>
     item(`⊟ Group ${c} ${t} children`, () => collapseGroup(n.id(), t)));
+  TAGS.forEach((t) => item(`${t.glyph} ${tagsOf(n.data("props")).includes(t.id) ? "Untag" : "Tag"} "${t.id}"  (${t.key})`,
+    () => toggleTag(t.id)));
+  ctx.appendChild(document.createElement("hr"));
   item("Copy value", () => navigator.clipboard.writeText(n.data("value")));
   item("Select neighbours", () => n.closedNeighborhood().select());
   if (cy.nodes(":selected").length === 2) item("Show path between the 2 selected", showPath);
@@ -1507,6 +1582,8 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "." && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopAll(); }
   else if (e.key === "o" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); FILE_ACTIONS.open(); }
   else if (e.key === "?") $("legendBtn").click();
+  else if (!e.ctrlKey && !e.metaKey && !e.altKey && TAGS.some((t) => t.key === e.key) && cy.nodes(":selected").nonempty())
+    toggleTag(TAGS.find((t) => t.key === e.key).id);
   else if (e.key === "l") layout();
   else if (e.key === "f") cy.fit(undefined, 40);
   else if (e.key === "a" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); cy.nodes().select(); }

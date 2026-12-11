@@ -5,7 +5,7 @@ from html import escape
 
 ORDER = ["Domain", "IP", "URL", "Email", "CodeFile", "Repository", "Certificate", "Port", "Technology", "ASN",
          "Netblock", "Organization", "Registrar", "Location"]
-HIGHLIGHT_KEYS = ("http_status", "redirect", "external_source", "verification", "leak", "url", "exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
+HIGHLIGHT_KEYS = ("tags", "http_status", "redirect", "external_source", "verification", "leak", "url", "exposure", "severity", "phishing_risk", "technique", "service", "banner", "risky_ports",
                   "takeover_risk", "email_grade", "email_issues", "dmarc_policy", "cname_chain", "vulns", "missing_security_headers", "tls_error", "tls_expires", "vt_malicious",
                   "spf", "dmarc", "registration", "expiration", "title", "notes", "product", "role")
 
@@ -33,9 +33,14 @@ def build(graph: dict, png_data_url: str = "") -> str:
     for n in nodes:
         groups[n["type"]].append(n)
 
+    from .engine import dismissed, tags_of
     findings = []
+    dismissed_count = 0
     for n in nodes:
         p = n.get("props") or {}
+        if dismissed(p):  # the user marked it a false positive
+            dismissed_count += 1
+            continue
         if p.get("vulns"):
             findings.append((n, f"Known CVEs: {_fmt(p['vulns'])}"))
         for f in p.get("exposed_files") or []:
@@ -77,6 +82,14 @@ th{{background:#f1f5f9}} img{{max-width:100%;border:1px solid #e2e8f0;border-rad
     out.append("<h2>Summary</h2><table><tr>" +
                "".join(f"<th>{escape(t)}</th>" for t in ORDER if groups.get(t)) + "</tr><tr>" +
                "".join(f"<td>{len(groups[t])}</td>" for t in ORDER if groups.get(t)) + "</tr></table>")
+    tag_counts: dict[str, int] = {}
+    for n in nodes:
+        for t in tags_of(n.get("props") or {}):
+            tag_counts[t] = tag_counts.get(t, 0) + 1
+    if tag_counts:
+        out.append("<p class=\"muted\">Tags: " + escape(", ".join(f"{t} ({c})" for t, c in sorted(tag_counts.items())))
+                   + (f" — {dismissed_count} item(s) marked false positive are left out of the points of interest"
+                      if dismissed_count else "") + "</p>")
     if findings:
         out.append('<h2>Points of interest</h2><table class="f"><tr><th>Entity</th><th>Note</th></tr>')
         out += [f"<tr><td>{escape(n['value'])}</td><td>{escape(msg)}</td></tr>" for n, msg in findings]

@@ -64,8 +64,11 @@ def summarize(graph: dict) -> dict:
     nodes = {node["data"]["id"]: node["data"] for node in flatten(graph)["elements"]["nodes"]}
     affected = dict.fromkeys((category.id for category in CATEGORIES), 0)
     unverified = 0
+    from .engine import dismissed
     for node in nodes.values():
         props = node.get("props") or {}
+        if dismissed(props):  # marked false positive: not counted as a finding
+            continue
         if props.get("external_source") and props.get("verification") == "unverified":
             unverified += 1
         for category in CATEGORIES:

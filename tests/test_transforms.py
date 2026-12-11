@@ -180,9 +180,13 @@ def test_csv_export():
         "edges": [{"data": {"source": "Domain:a.com", "target": "Domain:s.a.com", "label": "subdomain"}}]}}
     import csv
     import io
-    rows = list(csv.reader(io.StringIO(graph_to_csv(g))))
-    assert rows[0][:2] == ["type", "value"] and rows[1][2] == "hi, there" and rows[2][3] == "dangling"
-    assert "subdomain:s.a.com" in rows[1][4]
+    rows = list(csv.DictReader(io.StringIO(graph_to_csv(g))))
+    assert rows[0]["value"] == "a.com" and rows[0]["notes"] == "hi, there"
+    assert "dangling" in rows[1]["flags"] and "subdomain:s.a.com" in rows[0]["links"]
+    # tags get their own column; a false positive isn't reported as a flag
+    g["elements"]["nodes"][1]["data"]["props"]["tags"] = ["false positive", "reviewed"]
+    row = list(csv.DictReader(io.StringIO(graph_to_csv(g))))[1]
+    assert row["tags"] == "false positive, reviewed" and row["flags"] == "" and '"tags"' not in row["properties"]
 
 
 # ---------- v0.4 ----------
@@ -484,3 +488,19 @@ def test_cli_rejects_junk_and_missing_files(tmp_path, capsys):
     (tmp_path / "bad.json").write_text("{not json")
     with pytest.raises(SystemExit, match="isn't valid JSON"):
         cli.main(["diff", str(tmp_path / "bad.json"), str(tmp_path / "bad.json")])
+
+
+def test_false_positive_is_dismissed_everywhere():
+    from recongraph.assessment import summarize
+    from recongraph.engine import Graph, diff, is_flagged
+    risky = {"takeover_risk": "dangling CNAME"}
+    assert is_flagged(risky) and not is_flagged({**risky, "tags": ["false positive"]})
+    assert is_flagged({**risky, "tags": ["reviewed"]})
+    g = {"elements": {"nodes": [{"data": {"id": "Domain:s.a.com", "type": "Domain", "value": "s.a.com",
+                                          "props": {**risky, "tags": ["false positive"]}}}], "edges": []}}
+    html = report.build(g)
+    assert "Subdomain takeover" not in html and "marked false positive" in html
+    assert summarize(g)["categories"] == []
+    old, new = Graph(), Graph()
+    new.add("Domain", "s.a.com", {**risky, "tags": ["false positive"]})
+    assert diff(old, new)["newly_flagged"] == []

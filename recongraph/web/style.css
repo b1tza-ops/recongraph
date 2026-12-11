@@ -188,3 +188,9 @@ main { grid-template-columns: minmax(0, 1fr) 340px; min-width: 0; }
 #toolbar { flex-wrap: wrap; row-gap: 6px; overflow: visible; }
 #toolbar button.icon { font-size: 15px; line-height: 1; padding: 4px 9px; }
 #filter { flex: 0 1 150px; min-width: 110px; }
+
+.ptags { display: flex; flex-wrap: wrap; gap: 5px; margin: -2px 0 12px; }
+.ptags:empty { display: none; }
+.tagchip { font-size: 11.5px; padding: 3px 8px; border-radius: 999px; color: var(--muted); }
+.tagchip.on { color: var(--text); background: #1e293b; border-width: 1.5px; }
+.tagadd { width: 70px; font-size: 11.5px; padding: 3px 8px; border-radius: 999px; }

@@ -91,6 +91,10 @@ Weekly, Mondays 07:00 (`crontab -e`). `--fail-on-change` exits with code 3 when 
   import or person added it, and when.
 - **Files**: the window title shows the open investigation (with • for unsaved changes). Ctrl+S saves to it
   directly, Ctrl+Shift+S saves as, and File ▾ lists recent files.
+- **Tags**: mark entities ✓ *reviewed*, ★ *interesting*, ✗ *false positive* or ◎ *in scope* (keys **1–4**, the chips
+  in the panel, right-click or Ctrl+K), or type your own. Tags show next to the name and filter the Entities tab.
+  A **false positive** is dismissed everywhere: it fades, loses its red flag, and is left out of the report,
+  the dashboard, CSV flags and monitor alerts.
 - **Icons**: every entity type has its own icon (globe = domain, server = IP, envelope = email…). Press **?** in the toolbar for the legend.
 - **Red border** = something worth a look (CVEs, TLS error, VirusTotal detections, possible takeover, poor email security).
   **Yellow glow** = has your notes.

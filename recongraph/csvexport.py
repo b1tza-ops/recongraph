@@ -16,15 +16,16 @@ def graph_to_csv(graph: dict) -> str:
         links.setdefault(e["target"], []).append(f'{by_id.get(e["source"], "")}:{e["label"]}')
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["type", "value", "notes", "flags", "links", "properties"])
+    from .engine import flag_reasons, is_flagged, tags_of
+    w.writerow(["type", "value", "tags", "notes", "flags", "links", "properties"])
     for n in sorted(nodes, key=lambda x: (x["type"], x["value"])):
         p = dict(n.get("props") or {})
         notes = p.pop("notes", "")
-        p.pop("screenshot", None)  # ~40 KB of base64 image, useless in a spreadsheet cell
-        if p.pop("screenshot", None):  # don't dump the base64 image into a CSV cell
+        tags = tags_of(p)
+        p.pop("tags", None)
+        if p.pop("screenshot", None):  # ~40 KB of base64 image, useless in a spreadsheet cell
             p["screenshot"] = "(captured)"
-        flags = "; ".join(str(x) for x in (p.get("takeover_risk"), *(p.get("vulns") or []),
-                                         p.get("tls_error")) if x)
-        w.writerow([n["type"], n["value"], notes, flags, " | ".join(links.get(n["id"], [])),
+        flags = "; ".join(flag_reasons(p)) if is_flagged({**p, "tags": tags}) else ""  # every finding type
+        w.writerow([n["type"], n["value"], ", ".join(tags), notes, flags, " | ".join(links.get(n["id"], [])),
                     json.dumps(p, default=str)])
     return buf.getvalue()
