@@ -121,5 +121,7 @@ th{{background:#f1f5f9}} img{{max-width:100%;border:1px solid #e2e8f0;border-rad
             lk = "<br>".join(escape(x) for x in links[n["id"]][:15])
             out.append(f"<tr><td><code>{escape(n['value'])}</code></td><td>{det}</td><td>{lk}</td></tr>")
         out.append("</table>")
+    out.append('<p class="muted" style="margin-top:40px;text-align:center">Generated with ReconGraph by b1tza · '
+               'github.com/b1tza-ops/recongraph</p>')
     out.append("</body></html>")
     return "\n".join(out)

@@ -272,3 +272,8 @@ button:disabled { opacity: .45; cursor: default; }
 .home-empty { color: var(--muted); padding: 30px; text-align: center; border: 1px dashed var(--line); border-radius: 10px; }
 .home-msg { color: var(--err); margin: -8px 0 14px; min-height: 0; }
 .home-msg:empty { display: none; }
+
+/* ---------- credit ---------- */
+.brand .by { font-weight: 400; font-size: 11px; color: var(--muted); margin-left: 6px; letter-spacing: 0; }
+.home-foot { margin-top: 36px; text-align: center; font-size: 12px; color: var(--muted); }
+.home-foot b { color: var(--text); font-weight: 600; }

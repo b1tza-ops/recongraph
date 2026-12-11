@@ -301,7 +301,7 @@ def cmd_external_import(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="recongraph-cli", description="ReconGraph headless OSINT scanner")
-    p.add_argument("--version", action="version", version=f"ReconGraph {__version__}")
+    p.add_argument("--version", action="version", version=f"ReconGraph {__version__} by b1tza")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def outputs(sp):

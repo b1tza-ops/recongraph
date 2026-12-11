@@ -4,6 +4,8 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
+*by **b1tza***
+
 A Maltego-style OSINT link-analysis desktop app and CLI. Add an entity, run transforms on it,
 and build up a graph of related infrastructure.
 
