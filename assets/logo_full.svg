@@ -1,0 +1,42 @@
+<svg width="1200" height="360" viewBox="0 0 1200 360" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tile2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2230"/>
+      <stop offset="1" stop-color="#0f1218"/>
+    </linearGradient>
+    <radialGradient id="glow2" cx="0.5" cy="0.45" r="0.6">
+      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- mark -->
+  <g transform="translate(20,34) scale(0.57)">
+    <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#tile2)" stroke="#263041" stroke-width="3"/>
+    <circle cx="256" cy="236" r="180" fill="url(#glow2)"/>
+    <g stroke="#3b82f6" stroke-width="9" stroke-linecap="round" opacity="0.9">
+      <line x1="256" y1="236" x2="140" y2="150"/>
+      <line x1="256" y1="236" x2="382" y2="150"/>
+      <line x1="256" y1="236" x2="150" y2="340"/>
+      <line x1="256" y1="236" x2="256" y2="104"/>
+    </g>
+    <line x1="256" y1="236" x2="366" y2="344" stroke="#22c55e" stroke-width="9" stroke-linecap="round"/>
+    <circle cx="140" cy="150" r="26" fill="#161b24" stroke="#3b82f6" stroke-width="8"/>
+    <circle cx="382" cy="150" r="26" fill="#161b24" stroke="#3b82f6" stroke-width="8"/>
+    <circle cx="150" cy="340" r="26" fill="#161b24" stroke="#3b82f6" stroke-width="8"/>
+    <circle cx="256" cy="104" r="26" fill="#161b24" stroke="#3b82f6" stroke-width="8"/>
+    <circle cx="366" cy="344" r="28" fill="#22c55e"/>
+    <circle cx="256" cy="236" r="62" fill="none" stroke="#3b82f6" stroke-width="6" opacity="0.4"/>
+    <path d="M256 236 L256 174 A62 62 0 0 1 310 267 Z" fill="#3b82f6" opacity="0.25"/>
+    <circle cx="256" cy="236" r="42" fill="#3b82f6"/>
+    <circle cx="256" cy="236" r="42" fill="none" stroke="#d7deea" stroke-width="5" opacity="0.85"/>
+    <circle cx="256" cy="236" r="16" fill="#d7deea"/>
+  </g>
+
+  <!-- wordmark -->
+  <text x="330" y="200" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="110" font-weight="700" letter-spacing="-1">
+    <tspan fill="#d7deea">Recon</tspan><tspan fill="#3b82f6">Graph</tspan>
+  </text>
+  <text x="334" y="250" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="34" font-weight="400" letter-spacing="5" fill="#7d8aa0">OSINT LINK ANALYSIS</text>
+  <text x="1176" y="250" text-anchor="end" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="30" font-weight="500" fill="#7d8aa0">by b1tza</text>
+</svg>

@@ -1,8 +1,16 @@
-# ReconGraph v0.10
+<p align="center">
+  <img src="assets/logo_full.svg" alt="ReconGraph — OSINT link analysis, by b1tza" width="560">
+</p>
 
-[![CI](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml/badge.svg)](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml"><img src="https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT licence">
+</p>
+
+<!-- [![CI](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml/badge.svg)](https://github.com/b1tza-ops/recongraph/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+![License](https://img.shields.io/badge/license-MIT-green) -->
 
 *by **b1tza***
 
