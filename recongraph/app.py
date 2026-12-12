@@ -25,7 +25,13 @@ from . import transforms  # noqa: F401  (registers transforms)
 from .model import (ENTITY_TYPES, FREE_TEXT_TYPES, Entity, guess_type, invalid_reason, run_transform,
                     transforms_for)
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
+def _res_base() -> Path:
+    """Where bundled files live: the PyInstaller extraction dir when frozen, else this package."""
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+
+WEB_DIR = _res_base() / "web"
+ICON = _res_base() / "icon.svg"
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "recongraph"
 AUTOSAVE = DATA_DIR / "autosave.json"
 
@@ -686,7 +692,7 @@ class MainWindow(QMainWindow):
         self.view.loadFinished.connect(lambda _ok: self._drops.attach(self.view))
         self._closing = False
         self.tray = None
-        icon = QIcon(str(Path(__file__).resolve().parent / "icon.svg"))
+        icon = QIcon(str(ICON))
         try:
             from PySide6.QtWidgets import QSystemTrayIcon
             if QSystemTrayIcon.isSystemTrayAvailable():
@@ -731,14 +737,37 @@ PLUGIN_RESULTS: list = []
 
 
 def main():
+    if "--version" in sys.argv[1:]:
+        from . import __version__
+        print(f"ReconGraph {__version__} by b1tza")
+        return
+    selftest = "--selftest" in sys.argv[1:]
     plugins.ensure_example()
     PLUGIN_RESULTS.extend(plugins.load_plugins())
-    app = QApplication(sys.argv)
+    app = QApplication([a for a in sys.argv if a != "--selftest"])
     app.setApplicationName("ReconGraph")
     app.setDesktopFileName("recongraph")
-    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "icon.svg")))
+    app.setWindowIcon(QIcon(str(ICON)))
     w = MainWindow()
     w.show()
+    if selftest:  # boot, confirm the embedded browser loads the UI, then exit — used by CI and packaging
+        from PySide6.QtCore import QTimer
+        rc = {"code": 2}
+
+        def report(ok, ready):
+            print("selftest: UI loaded and ready" if ok and ready else "selftest: FAILED", flush=True)
+            rc.update(code=0 if ok and ready else 1)
+            app.quit()
+
+        def done(ok):
+            w.view.page().runJavaScript(
+                "typeof cy !== 'undefined' && typeof FILE_ACTIONS === 'object'", 0,
+                lambda ready: report(ok, ready))
+        w.view.loadFinished.connect(done)
+        QTimer.singleShot(30000, lambda: (print("selftest: timed out", flush=True), app.quit()))
+        app.exec()
+        w.bridge.pool.shutdown(wait=False, cancel_futures=True)
+        os._exit(rc["code"])
     rc = app.exec()
     # Autosave already ran in closeEvent. Don't let a hung network request in a worker thread
     # keep the process alive after the window is gone.

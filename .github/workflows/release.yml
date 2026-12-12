@@ -1,0 +1,88 @@
+name: Build installers
+
+# Push a version tag to build and publish downloadable apps:
+#   git tag v0.10.0 && git push origin v0.10.0
+# Or run it by hand from the Actions tab (builds attachable artifacts, no release).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            artifact: ReconGraph-windows
+          - os: ubuntu-latest
+            name: linux
+            artifact: ReconGraph-linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # QtWebEngine needs these shared libraries present, even to boot headless
+      - name: Linux system libraries
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxkbcommon-x11-0 \
+            libnss3 libnspr4 libgl1 libegl1 libxdamage1 libxcomposite1 libxrandr2 libxtst6 libasound2t64
+
+      - name: Install app and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install .[gui] pyinstaller
+
+      - name: Build
+        run: pyinstaller packaging/recongraph.spec --noconfirm --log-level WARN
+
+      - name: Smoke test (the app boots and loads its UI)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu"
+        shell: bash
+        run: |
+          if [ "${{ matrix.name }}" = "windows" ]; then BIN="dist/ReconGraph/ReconGraph.exe"; else BIN="dist/ReconGraph/ReconGraph"; fi
+          "$BIN" --version
+          "$BIN" --selftest
+
+      # one downloadable archive per OS
+      - name: Package (zip)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/ReconGraph/* -DestinationPath ${{ matrix.artifact }}.zip
+
+      - name: Package (tar.gz)
+        if: matrix.name == 'linux'
+        run: tar -C dist -czf ${{ matrix.artifact }}.tar.gz ReconGraph
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.tar.gz
+          if-no-files-found: ignore
+
+      - name: Attach to release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.tar.gz
+          generate_release_notes: true

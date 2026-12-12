@@ -17,7 +17,16 @@
 A Maltego-style OSINT link-analysis desktop app and CLI. Add an entity, run transforms on it,
 and build up a graph of related infrastructure.
 
-## Install
+## Download (no Python needed)
+
+Grab the latest build from the [**Releases**](https://github.com/b1tza-ops/recongraph/releases) page:
+
+- **Windows** — download `ReconGraph-windows.zip`, unzip, run `ReconGraph.exe`.
+- **Linux** — download `ReconGraph-linux.tar.gz`, extract, run `./ReconGraph`.
+
+No install, no Python. The command-line tool is included in the same folder (`recongraph-cli`).
+
+## Install from source
 
 ```bash
 ./install.sh
